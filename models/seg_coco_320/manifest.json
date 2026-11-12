@@ -1,0 +1,178 @@
+{
+  "model": "seg_coco_320",
+  "task": "instance segmentation",
+  "classes": 80,
+  "dataset": "COCO val2017",
+  "purpose": "COCO 80-class instance segmentation model shipped in this kit: YOLO26n-seg pruned 30%, INT8, 320x320 input. 10 outputs: 3 box + 3 class + 3 mask-coefficient + 1 prototype.",
+  "architecture": "yolo26n-seg, nc=80, reg_max=1, nm=32, npr=64, HardSwish",
+  "pruning": {
+    "ratio": 0.3,
+    "head_mode": "dw_free_proto",
+    "round_to": 8,
+    "importance": "GroupMagnitudeImportance",
+    "one_shot": true,
+    "params_M": 1.7871,
+    "root": "official yolo26n-seg.pt"
+  },
+  "input": {
+    "shape": [
+      1,
+      320,
+      320,
+      3
+    ],
+    "dtype": "int8",
+    "scale": 0.00392157,
+    "zero_point": -128,
+    "note": "uint8 pixel minus 128; see tools/ for the reference pipeline"
+  },
+  "outputs": [
+    {
+      "idx": 0,
+      "name": "Identity",
+      "shape": [
+        1,
+        1600,
+        4
+      ],
+      "scale": 0.03142716735601425,
+      "zero_point": -105,
+      "meaning": "box_P3"
+    },
+    {
+      "idx": 1,
+      "name": "Identity_1",
+      "shape": [
+        1,
+        400,
+        4
+      ],
+      "scale": 0.03089694306254387,
+      "zero_point": -122,
+      "meaning": "box_P4"
+    },
+    {
+      "idx": 2,
+      "name": "Identity_2",
+      "shape": [
+        1,
+        100,
+        4
+      ],
+      "scale": 0.039615336805582047,
+      "zero_point": -124,
+      "meaning": "box_P5"
+    },
+    {
+      "idx": 3,
+      "name": "Identity_3",
+      "shape": [
+        1,
+        1600,
+        80
+      ],
+      "scale": 0.10886482149362564,
+      "zero_point": 105,
+      "meaning": "cls_P3"
+    },
+    {
+      "idx": 4,
+      "name": "Identity_4",
+      "shape": [
+        1,
+        400,
+        80
+      ],
+      "scale": 0.12792319059371948,
+      "zero_point": 102,
+      "meaning": "cls_P4"
+    },
+    {
+      "idx": 5,
+      "name": "Identity_5",
+      "shape": [
+        1,
+        100,
+        80
+      ],
+      "scale": 0.14145734906196594,
+      "zero_point": 107,
+      "meaning": "cls_P5"
+    },
+    {
+      "idx": 6,
+      "name": "Identity_6",
+      "shape": [
+        1,
+        1600,
+        32
+      ],
+      "scale": 0.03409953787922859,
+      "zero_point": -12,
+      "meaning": "coef_P3"
+    },
+    {
+      "idx": 7,
+      "name": "Identity_7",
+      "shape": [
+        1,
+        400,
+        32
+      ],
+      "scale": 0.033892903476953506,
+      "zero_point": 3,
+      "meaning": "coef_P4"
+    },
+    {
+      "idx": 8,
+      "name": "Identity_8",
+      "shape": [
+        1,
+        100,
+        32
+      ],
+      "scale": 0.027827607467770576,
+      "zero_point": 46,
+      "meaning": "coef_P5"
+    },
+    {
+      "idx": 9,
+      "name": "Identity_9",
+      "shape": [
+        1,
+        80,
+        80,
+        32
+      ],
+      "scale": 0.027762718498706818,
+      "zero_point": -114,
+      "meaning": "proto"
+    }
+  ],
+  "outputs_note": "A tensor's identity is its index in the tflite's outputs, read from the interpreter (get_output_details) without reordering. Never derive it from a sorted list (by tensor id or name) or guess it from shapes: a table sorted by in-graph tensor id silently pairs outputs with the wrong tensors. Shapes are only a check -- gen_project verifies every entry's shape against the tflite. Scales and zero points differ per model: every model's manifest must carry its own, read from its own tflite; gen_project rejects a table copied from another model.",
+  "accuracy_pc": {
+    "metric": "80-class mask mAP50-95, COCO val2017 all 5000 images, faster-coco-eval iouType=segm, conf 0.001, max_det 300",
+    "fp32": 0.18237,
+    "int8": 0.16356,
+    "seeds": 1,
+    "single_seed_warning": "ONE data order.  No repeat exists for any COCO configuration on this line.  On 2026-10-10 three seeds on the hair line turned a 4.17-sigma result into 0.79 sigma, and an n=3 sd is itself uncertain by 0.52x-6.29x -- so treat any difference between two COCO models here as a direction, never as significant.",
+    "do_not_compare_across_tasks": "These are 80-class mask mAP.  The hair models in this branch are single-class mask IoU.  Different rulers; the numbers are not comparable."
+  },
+  "vela": {
+    "accelerator": "ethos-u55-256",
+    "optimise": "Size",
+    "memory_mode": "Shared_Sram",
+    "system_config": "Ethos_U55_High_End_Embedded",
+    "arena_compiled_mib": 1.5,
+    "flash_kib": 1732.95,
+    "sram_used_kib": 650.0,
+    "latency_ms_estimated": 41.87,
+    "cpu_ops": 14,
+    "latency_warning": "Vela's estimate covers the NPU only. It does not include the 14 operators that run on the Cortex-M55 (4 BATCH_MATMUL + 10 TRANSPOSE inside the attention blocks), pre-processing or post-processing, nor the mask composition (prototype x coefficients, sigmoid, upsample, crop), which is not in the graph. Use the board-measured times in the README, not this number."
+  },
+  "md5": {
+    "model_int8.tflite": "a049fc1d916f4ba08fc209899321bba2",
+    "model_int8_vela.tflite": "3f7fd2a793c884bff2b26117187cc15c",
+    "vela_summary.csv": "74fb274cabf7b930a625b815012fd074"
+  }
+}

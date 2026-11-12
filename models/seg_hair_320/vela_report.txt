@@ -1,0 +1,139 @@
+Warning: TRANSPOSE 'model_73/tf.compat.v1.transpose_28/transpose' is not supported on the NPU. Placing on CPU instead
+ - The following shape/permutations are supported for transpose:
+        When ifm rank is 2: WxC -> CxW
+        When ifm rank is 3: HxWxC -> WxHxC, 1xWxC -> 1xCxW, Hx1xC -> Cx1xH
+        When ifm rank is 4: 1xHxWxC -> 1xWxHxC, 1x1xWxC -> 1x1xCxW, 1xHx1xC -> 1xCx1xW
+   Op has ifm_shape: [1, 128, 10, 10] and permutation is: [0 2 3 1]
+Info: BATCH_MATMUL 'model_73/tf.linalg.matmul_3/MatMul' is a CPU only op
+Warning: TRANSPOSE 'model_73/tf.compat.v1.transpose_14/transpose' is not supported on the NPU. Placing on CPU instead
+ - The following shape/permutations are supported for transpose:
+        When ifm rank is 2: WxC -> CxW
+        When ifm rank is 3: HxWxC -> WxHxC, 1xWxC -> 1xCxW, Hx1xC -> Cx1xH
+        When ifm rank is 4: 1xHxWxC -> 1xWxHxC, 1x1xWxC -> 1x1xCxW, 1xHx1xC -> 1xCx1xW
+   Op has ifm_shape: [1, 10, 10, 128] and permutation is: [0 3 1 2]
+Warning: TRANSPOSE 'model_73/tf.compat.v1.transpose_23/transpose' is not supported on the NPU. Placing on CPU instead
+ - The following shape/permutations are supported for transpose:
+        When ifm rank is 2: WxC -> CxW
+        When ifm rank is 3: HxWxC -> WxHxC, 1xWxC -> 1xCxW, Hx1xC -> Cx1xH
+        When ifm rank is 4: 1xHxWxC -> 1xWxHxC, 1x1xWxC -> 1x1xCxW, 1xHx1xC -> 1xCx1xW
+   Op has ifm_shape: [1, 2, 100, 100] and permutation is: [0 1 3 2]
+Info: BATCH_MATMUL 'model_73/tf.linalg.matmul_1/MatMul;model_73/tf.compat.v1.transpose_21/transpose' is a CPU only op
+Warning: TRANSPOSE 'model_73/tf.compat.v1.transpose_4/transpose' is not supported on the NPU. Placing on CPU instead
+ - The following shape/permutations are supported for transpose:
+        When ifm rank is 2: WxC -> CxW
+        When ifm rank is 3: HxWxC -> WxHxC, 1xWxC -> 1xCxW, Hx1xC -> Cx1xH
+        When ifm rank is 4: 1xHxWxC -> 1xWxHxC, 1x1xWxC -> 1x1xCxW, 1xHx1xC -> 1xCx1xW
+   Op has ifm_shape: [1, 10, 10, 64] and permutation is: [0 3 1 2]
+Warning: TRANSPOSE 'model_73/tf.compat.v1.transpose_9/transpose' is not supported on the NPU. Placing on CPU instead
+ - The following shape/permutations are supported for transpose:
+        When ifm rank is 2: WxC -> CxW
+        When ifm rank is 3: HxWxC -> WxHxC, 1xWxC -> 1xCxW, Hx1xC -> Cx1xH
+        When ifm rank is 4: 1xHxWxC -> 1xWxHxC, 1x1xWxC -> 1x1xCxW, 1xHx1xC -> 1xCx1xW
+   Op has ifm_shape: [1, 10, 10, 64] and permutation is: [0 3 1 2]
+Warning: TRANSPOSE 'model_73/tf.compat.v1.transpose_86/transpose' is not supported on the NPU. Placing on CPU instead
+ - The following shape/permutations are supported for transpose:
+        When ifm rank is 2: WxC -> CxW
+        When ifm rank is 3: HxWxC -> WxHxC, 1xWxC -> 1xCxW, Hx1xC -> Cx1xH
+        When ifm rank is 4: 1xHxWxC -> 1xWxHxC, 1x1xWxC -> 1x1xCxW, 1xHx1xC -> 1xCx1xW
+   Op has ifm_shape: [1, 128, 10, 10] and permutation is: [0 2 3 1]
+Info: BATCH_MATMUL 'model_73/tf.linalg.matmul_7/MatMul' is a CPU only op
+Warning: TRANSPOSE 'model_73/tf.compat.v1.transpose_72/transpose' is not supported on the NPU. Placing on CPU instead
+ - The following shape/permutations are supported for transpose:
+        When ifm rank is 2: WxC -> CxW
+        When ifm rank is 3: HxWxC -> WxHxC, 1xWxC -> 1xCxW, Hx1xC -> Cx1xH
+        When ifm rank is 4: 1xHxWxC -> 1xWxHxC, 1x1xWxC -> 1x1xCxW, 1xHx1xC -> 1xCx1xW
+   Op has ifm_shape: [1, 10, 10, 128] and permutation is: [0 3 1 2]
+Warning: TRANSPOSE 'model_73/tf.compat.v1.transpose_81/transpose' is not supported on the NPU. Placing on CPU instead
+ - The following shape/permutations are supported for transpose:
+        When ifm rank is 2: WxC -> CxW
+        When ifm rank is 3: HxWxC -> WxHxC, 1xWxC -> 1xCxW, Hx1xC -> Cx1xH
+        When ifm rank is 4: 1xHxWxC -> 1xWxHxC, 1x1xWxC -> 1x1xCxW, 1xHx1xC -> 1xCx1xW
+   Op has ifm_shape: [1, 2, 100, 100] and permutation is: [0 1 3 2]
+Info: BATCH_MATMUL 'model_73/tf.linalg.matmul_5/MatMul;model_73/tf.compat.v1.transpose_79/transpose' is a CPU only op
+Warning: TRANSPOSE 'model_73/tf.compat.v1.transpose_62/transpose' is not supported on the NPU. Placing on CPU instead
+ - The following shape/permutations are supported for transpose:
+        When ifm rank is 2: WxC -> CxW
+        When ifm rank is 3: HxWxC -> WxHxC, 1xWxC -> 1xCxW, Hx1xC -> Cx1xH
+        When ifm rank is 4: 1xHxWxC -> 1xWxHxC, 1x1xWxC -> 1x1xCxW, 1xHx1xC -> 1xCx1xW
+   Op has ifm_shape: [1, 10, 10, 64] and permutation is: [0 3 1 2]
+Warning: TRANSPOSE 'model_73/tf.compat.v1.transpose_67/transpose' is not supported on the NPU. Placing on CPU instead
+ - The following shape/permutations are supported for transpose:
+        When ifm rank is 2: WxC -> CxW
+        When ifm rank is 3: HxWxC -> WxHxC, 1xWxC -> 1xCxW, Hx1xC -> Cx1xH
+        When ifm rank is 4: 1xHxWxC -> 1xWxHxC, 1x1xWxC -> 1x1xCxW, 1xHx1xC -> 1xCx1xW
+   Op has ifm_shape: [1, 10, 10, 64] and permutation is: [0 3 1 2]
+<nng.Tensor 'model_73/tf.compat.v1.transpose_28/transpose_npu' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_62/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_60/Add;model_73/tf.nn.convolution_46/convolution_npu' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_62/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_62/Add' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_63/Add;model_73/tf.nn.convolution_47/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst175_reshape_npu' shape=[1, 1, 128, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_63/Add;model_73/tf.nn.convolution_47/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst174_reshape_npu' shape=[128] dtype=int32> adding consumer <nng.Operation 'model_73/tf.math.add_63/Add;model_73/tf.nn.convolution_47/convolution' type=Conv2DBias>
+<nng.Tensor 'model_73/tf.math.multiply_89/Mul;model_73/tf.nn.relu6_37/Relu6;model_73/tf.__operators__.add_37/AddV2;model_73/tf.math.multiply_88/Mul_npu' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_65/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_63/Add;model_73/tf.nn.convolution_47/convolution' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_65/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_65/Add' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_66/Add;model_73/tf.nn.convolution_48/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst173_reshape_npu' shape=[1, 1, 128, 184] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_66/Add;model_73/tf.nn.convolution_48/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst172_reshape_npu' shape=[184] dtype=int32> adding consumer <nng.Operation 'model_73/tf.math.add_66/Add;model_73/tf.nn.convolution_48/convolution' type=Conv2DBias>
+<nng.Tensor 'model_73/tf.math.multiply_96/Mul;model_73/tf.nn.relu6_38/Relu6;model_73/tf.__operators__.add_38/AddV2;model_73/tf.math.multiply_95/Mul_lut_hardswish_values_0_npu' shape=[1, 1, 1, 256] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_66/Add;model_73/tf.nn.convolution_48/convolution' type=Conv2DBias>
+<nng.Tensor 'model_73/tf.math.multiply_96/Mul;model_73/tf.nn.relu6_38/Relu6;model_73/tf.__operators__.add_38/AddV2;model_73/tf.math.multiply_95/Mul' shape=[1, 10, 10, 184] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_67/Add;model_73/tf.nn.convolution_49/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst171_reshape_npu' shape=[1, 1, 184, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_67/Add;model_73/tf.nn.convolution_49/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst170_reshape_npu' shape=[128] dtype=int32> adding consumer <nng.Operation 'model_73/tf.math.add_67/Add;model_73/tf.nn.convolution_49/convolution' type=Conv2DBias>
+<nng.Tensor 'model_73/tf.math.add_65/Add' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_69/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_67/Add;model_73/tf.nn.convolution_49/convolution' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_69/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_69/Add' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.concat_7/concat1_avgpool' type=AvgPool>
+<nng.Tensor 'model_73/tf.compat.v1.transpose_86/transpose_npu' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_166/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_164/Add;model_73/tf.nn.convolution_122/convolution_npu' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_166/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_166/Add' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_167/Add;model_73/tf.nn.convolution_123/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst41_reshape_npu' shape=[1, 1, 128, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_167/Add;model_73/tf.nn.convolution_123/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst40_reshape_npu' shape=[128] dtype=int32> adding consumer <nng.Operation 'model_73/tf.math.add_167/Add;model_73/tf.nn.convolution_123/convolution' type=Conv2DBias>
+<nng.Tensor 'model_73/tf.math.add_160/Add_npu' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_169/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_167/Add;model_73/tf.nn.convolution_123/convolution' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_169/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_169/Add' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_170/Add;model_73/tf.nn.convolution_124/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst39_reshape_npu' shape=[1, 1, 128, 88] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_170/Add;model_73/tf.nn.convolution_124/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst38_reshape_npu' shape=[88] dtype=int32> adding consumer <nng.Operation 'model_73/tf.math.add_170/Add;model_73/tf.nn.convolution_124/convolution' type=Conv2DBias>
+<nng.Tensor 'model_73/tf.math.multiply_229/Mul;model_73/tf.nn.relu6_93/Relu6;model_73/tf.__operators__.add_93/AddV2;model_73/tf.math.multiply_228/Mul_lut_hardswish_values_0_npu' shape=[1, 1, 1, 256] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_170/Add;model_73/tf.nn.convolution_124/convolution' type=Conv2DBias>
+<nng.Tensor 'model_73/tf.math.multiply_229/Mul;model_73/tf.nn.relu6_93/Relu6;model_73/tf.__operators__.add_93/AddV2;model_73/tf.math.multiply_228/Mul' shape=[1, 10, 10, 88] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_171/Add;model_73/tf.nn.convolution_125/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst37_reshape_npu' shape=[1, 1, 88, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_171/Add;model_73/tf.nn.convolution_125/convolution' type=Conv2DBias>
+<nng.Tensor 'tfl.pseudo_qconst36_reshape_npu' shape=[128] dtype=int32> adding consumer <nng.Operation 'model_73/tf.math.add_171/Add;model_73/tf.nn.convolution_125/convolution' type=Conv2DBias>
+<nng.Tensor 'model_73/tf.math.add_169/Add' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_173/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_171/Add;model_73/tf.nn.convolution_125/convolution' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.math.add_173/Add' type=Add>
+<nng.Tensor 'model_73/tf.math.add_173/Add' shape=[1, 10, 10, 128] dtype=int8> adding consumer <nng.Operation 'model_73/tf.concat_18/concat2_avgpool' type=AvgPool>
+
+Network summary for r35h_protofree_full_integer_quant
+Accelerator configuration               Ethos_U55_256
+System configuration             Ethos_U55_High_End_Embedded
+Memory mode                               Shared_Sram
+Accelerator clock                                 200 MHz
+Design peak SRAM bandwidth                       1.60 GB/s
+Design peak Off-chip Flash bandwidth             0.20 GB/s
+
+Total SRAM used                                616.88 KiB
+Total Off-chip Flash used                     1529.23 KiB
+
+CPU operators = 14 (1.7%)
+NPU operators = 791 (98.3%)
+
+Average SRAM bandwidth                           0.74 GB/s
+Input   SRAM bandwidth                          15.51 MB/batch
+Weight  SRAM bandwidth                           6.86 MB/batch
+Output  SRAM bandwidth                           8.25 MB/batch
+Total   SRAM bandwidth                          30.68 MB/batch
+Total   SRAM bandwidth            per input     30.68 MB/inference (batch size 1)
+
+Average Off-chip Flash bandwidth                 0.07 GB/s
+Input   Off-chip Flash bandwidth                 0.00 MB/batch
+Weight  Off-chip Flash bandwidth                 2.88 MB/batch
+Output  Off-chip Flash bandwidth                 0.00 MB/batch
+Total   Off-chip Flash bandwidth                 2.91 MB/batch
+Total   Off-chip Flash bandwidth  per input      2.91 MB/inference (batch size 1)
+
+Neural network macs                         540352800 MACs/batch
+Network Tops/s                                   0.03 Tops/s
+
+NPU cycles                                    7336215 cycles/batch
+SRAM Access cycles                            3448362 cycles/batch
+DRAM Access cycles                                  0 cycles/batch
+On-chip Flash Access cycles                         0 cycles/batch
+Off-chip Flash Access cycles                  1608576 cycles/batch
+Total cycles                                  8274950 cycles/batch
+
+Batch Inference time                41.37 ms,   24.17 inferences/s (batch size 1)
+

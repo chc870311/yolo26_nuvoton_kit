@@ -1,0 +1,8 @@
+# Keil files are CRLF on every platform
+*.uvprojx text eol=crlf
+*.uvoptx  text eol=crlf
+*.ini     text eol=crlf
+*.scatter.in text eol=crlf
+
+# never let git touch model binaries
+*.tflite  binary

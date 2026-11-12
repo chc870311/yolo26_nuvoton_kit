@@ -1,0 +1,192 @@
+{
+  "model": "seg_hair_320",
+  "architecture": "yolo26n-seg, nc=1, reg_max=1, nm=32, npr=64, HardSwish",
+  "pruning": {
+    "ratio": 0.35,
+    "head_mode": "dw_free_proto",
+    "round_to": 8,
+    "importance": "GroupMagnitudeImportance",
+    "one_shot": true,
+    "params_M": 1.553
+  },
+  "input": {
+    "name": "images",
+    "shape": [
+      1,
+      320,
+      320,
+      3
+    ],
+    "dtype": "int8",
+    "scale": 0.003921568859368563,
+    "zero_point": -128
+  },
+  "outputs": [
+    {
+      "idx": 0,
+      "name": "Identity",
+      "shape": [
+        1,
+        1600,
+        4
+      ],
+      "scale": 0.041039615869522095,
+      "zero_point": -117,
+      "meaning": "box_P3"
+    },
+    {
+      "idx": 1,
+      "name": "Identity_1",
+      "shape": [
+        1,
+        400,
+        4
+      ],
+      "scale": 0.03544186055660248,
+      "zero_point": -123,
+      "meaning": "box_P4"
+    },
+    {
+      "idx": 2,
+      "name": "Identity_2",
+      "shape": [
+        1,
+        100,
+        4
+      ],
+      "scale": 0.03244543448090553,
+      "zero_point": -128,
+      "meaning": "box_P5"
+    },
+    {
+      "idx": 3,
+      "name": "Identity_3",
+      "shape": [
+        1,
+        1600,
+        1
+      ],
+      "scale": 0.0902598649263382,
+      "zero_point": 115,
+      "meaning": "cls_P3"
+    },
+    {
+      "idx": 4,
+      "name": "Identity_4",
+      "shape": [
+        1,
+        400,
+        1
+      ],
+      "scale": 0.10460176318883896,
+      "zero_point": 109,
+      "meaning": "cls_P4"
+    },
+    {
+      "idx": 5,
+      "name": "Identity_5",
+      "shape": [
+        1,
+        100,
+        1
+      ],
+      "scale": 0.1553846299648285,
+      "zero_point": 99,
+      "meaning": "cls_P5"
+    },
+    {
+      "idx": 6,
+      "name": "Identity_6",
+      "shape": [
+        1,
+        1600,
+        32
+      ],
+      "scale": 0.03458203375339508,
+      "zero_point": -10,
+      "meaning": "coef_P3"
+    },
+    {
+      "idx": 7,
+      "name": "Identity_7",
+      "shape": [
+        1,
+        400,
+        32
+      ],
+      "scale": 0.04451858624815941,
+      "zero_point": 6,
+      "meaning": "coef_P4"
+    },
+    {
+      "idx": 8,
+      "name": "Identity_8",
+      "shape": [
+        1,
+        100,
+        32
+      ],
+      "scale": 0.03468593582510948,
+      "zero_point": 6,
+      "meaning": "coef_P5"
+    },
+    {
+      "idx": 9,
+      "name": "Identity_9",
+      "shape": [
+        1,
+        80,
+        80,
+        32
+      ],
+      "scale": 0.051843833178281784,
+      "zero_point": -121,
+      "meaning": "proto"
+    }
+  ],
+  "outputs_note": "Order and quantisation read programmatically from the pre-Vela int8 tflite -- never hand-typed, so it cannot drift from the artefact. The board's index table must match this exactly. proto @ coef is deliberately NOT in the graph: do it on the M55, and only for boxes that survive NMS.",
+  "accuracy_pc": {
+    "metric": "mask IoU, 972-image hair val set, same numpy post-processing as the board reference in tools/",
+    "fp32": 0.873,
+    "int8": 0.8721,
+    "seeds": 3,
+    "single_seed_warning": null,
+    "noise_sd_one_point": 0.002,
+    "fp32_seeds": [
+      0.8745,
+      0.8713,
+      0.8732
+    ],
+    "int8_seeds": [
+      0.8734,
+      0.8709,
+      0.872
+    ],
+    "int8_sd": 0.0013,
+    "reported_as": "mean of 3 data orders (--set seed=0/1/2); the per-seed values are listed"
+  },
+  "vela": {
+    "accelerator": "ethos-u55-256",
+    "optimise": "Size",
+    "memory_mode": "Shared_Sram",
+    "system_config": "Ethos_U55_High_End_Embedded",
+    "arena_compiled_mib": 1.5,
+    "flash_kib": 1529.23,
+    "sram_used_kib": 616.88,
+    "latency_ms_estimated": 41.37,
+    "npu_ops": [
+      791,
+      98.3
+    ],
+    "cpu_ops": [
+      14,
+      1.7
+    ],
+    "cpu_ops_note": "4 BATCH_MATMUL + 10 TRANSPOSE inside attention on 10x10 maps. NOT model outputs; cannot be removed by changing the export. Vela's latency estimate EXCLUDES them -- the board time is higher; see the README for measured times."
+  },
+  "md5": {
+    "model_int8.tflite": "da9c907cd2140cdb7c85f0ed9defdff0",
+    "vela_report.txt": "ddcfa6154c77343883006b2b83e0ac68",
+    "model_int8_vela.tflite": "7fd8c4be994f06a43d771c39ac688395"
+  }
+}

@@ -1,0 +1,166 @@
+{
+  "model": "detect_320",
+  "task": "detection",
+  "classes": 80,
+  "dataset": "COCO 2017",
+  "architecture": {
+    "params_M": 1.4611,
+    "params_note": "fused export graph, from ultralytics' own 'summary (fused)' line",
+    "gmacs_at_320": 0.5926,
+    "imgsz": 320,
+    "note": "one2many branch only; the NMS-free one2one head is stripped at export"
+  },
+  "pruning": {
+    "ratio": 0.3,
+    "round_to": 1,
+    "head_mode": "frozen",
+    "importance": "LAMPImportance == GroupMagnitudeImportance(normalizer='lamp')",
+    "importance_note": "LAMP normalises weight magnitude within each layer before ranking globally, so the narrow early layers are not cut just because their weights are small. Head frozen (not pruned), HardSwish, 100-epoch fine-tune at lr0=0.001.",
+    "isomorphic": true,
+    "global_pruning": true,
+    "activation": "hardswish",
+    "onnx_opset": 14
+  },
+  "finetune": {
+    "epochs": 100,
+    "lr0": 0.001,
+    "imgsz": 320,
+    "seed": 0
+  },
+  "input": {
+    "name": "images",
+    "shape": [
+      1,
+      320,
+      320,
+      3
+    ],
+    "dtype": "int8",
+    "scale": 0.00392157,
+    "zero_point": -128,
+    "note": "uint8 RGB 0-255 maps to int8 by subtracting 128; no mean/std normalisation"
+  },
+  "outputs": [
+    {
+      "order": 0,
+      "name": "Identity",
+      "shape": [
+        1,
+        1600,
+        4
+      ],
+      "role": "box ltrb (units of stride)",
+      "anchors": 1600,
+      "stride": 8,
+      "scale": 0.035895973443984985,
+      "zero_point": -107
+    },
+    {
+      "order": 1,
+      "name": "Identity_1",
+      "shape": [
+        1,
+        400,
+        4
+      ],
+      "role": "box ltrb (units of stride)",
+      "anchors": 400,
+      "stride": 16,
+      "scale": 0.037995610386133194,
+      "zero_point": -123
+    },
+    {
+      "order": 2,
+      "name": "Identity_2",
+      "shape": [
+        1,
+        100,
+        4
+      ],
+      "role": "box ltrb (units of stride)",
+      "anchors": 100,
+      "stride": 32,
+      "scale": 0.038941677659749985,
+      "zero_point": -125
+    },
+    {
+      "order": 3,
+      "name": "Identity_3",
+      "shape": [
+        1,
+        1600,
+        80
+      ],
+      "role": "class logits (no sigmoid)",
+      "anchors": 1600,
+      "stride": 8,
+      "scale": 0.12703630328178406,
+      "zero_point": 111
+    },
+    {
+      "order": 4,
+      "name": "Identity_4",
+      "shape": [
+        1,
+        400,
+        80
+      ],
+      "role": "class logits (no sigmoid)",
+      "anchors": 400,
+      "stride": 16,
+      "scale": 0.16658876836299896,
+      "zero_point": 110
+    },
+    {
+      "order": 5,
+      "name": "Identity_5",
+      "shape": [
+        1,
+        100,
+        80
+      ],
+      "role": "class logits (no sigmoid)",
+      "anchors": 100,
+      "stride": 32,
+      "scale": 0.18676982820034027,
+      "zero_point": 109
+    }
+  ],
+  "outputs_note": "A tensor's identity is its index in the tflite's outputs, read from the interpreter (get_output_details) without reordering. Never derive it from a sorted list (by tensor id or name) or guess it from shapes: a table sorted by in-graph tensor id silently pairs outputs with the wrong tensors. Shapes are only a check -- gen_project verifies every entry's shape against the tflite. Scales and zero points differ per model: every model's manifest must carry its own, read from its own tflite; gen_project rejects a table copied from another model.",
+  "accuracy_pc": {
+    "n_seeds": 1,
+    "seed_note": "⚠️ n=1 (seed 0 only). This project's INT8 mAP noise is sigma=0.0031, so differences under 0.005 between two models are not readable.",
+    "fp32": {
+      "AP_all": 0.2619691534198525,
+      "AP_small": 0.07850907356226006,
+      "AP_medium": 0.2687362727467539,
+      "AP_large": 0.4473640119469107
+    },
+    "int8": {
+      "AP_all": 0.2536922122310325,
+      "AP_small": 0.06441546174121271,
+      "AP_medium": 0.2605248229312378,
+      "AP_large": 0.43202170373119275
+    },
+    "eval": "full val2017, 5000 images, imgsz 320, rect=False, faster-coco-eval",
+    "decode_note": "scored with this repo's argmax decode, not ultralytics' multi_label=True; the latter is worth +0.4 to +0.6 mAP on the same tflite.  Comparable with every other number in this repo, NOT with an ultralytics-reported figure."
+  },
+  "vela": {
+    "version": "3.10.0",
+    "accelerator": "ethos-u55-256",
+    "memory_mode": "Shared_Sram",
+    "system_config": "Ethos_U55_High_End_Embedded",
+    "optimise": "Size",
+    "arena_cache_size_bytes": 1048576,
+    "flash_kib": 1698.39,
+    "sram_kib": 753.12,
+    "inference_ms_at_200mhz": 36.56,
+    "npu_ops": 771,
+    "cpu_ops": 14,
+    "estimate_note": "Vela's estimate covers the NPU only. It does not include the 14 operators that run on the Cortex-M55 (4 BATCH_MATMUL + 10 TRANSPOSE inside the attention blocks), pre-processing or post-processing. Use the board-measured times in the README, not this number."
+  },
+  "md5": {
+    "model_int8.tflite": "b87658c63f2dc3e456eef7583dbebcdd",
+    "model_int8_vela.tflite": "69362e1ac31936842d28d87285cf8128"
+  }
+}
