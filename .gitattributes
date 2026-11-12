@@ -1,5 +1,7 @@
 # 模型資料夾必須逐位元組保持原樣:manifest.json 列了每個檔的 md5,而 gen_project.py 會驗。
-# 沒有這一行,core.autocrlf=true 的 clone 會把 *vela_report.txt 轉成 CRLF,md5 就對不上,
-# gen_project 會拒絕產生專案。2026-11-13 實測:拿掉這行,seg_hair_320 的 vela_report 對不上。
+# 沒有這一行,git 會轉換文字檔的換行。LF 轉成 CRLF(Windows 的 core.autocrlf=true)時
+# gen_project 會自動容忍;但原本是 CRLF 的檔案被存成 LF、再在 Linux/macOS clone 時,
+# md5 就對不上,gen_project 會拒絕產生專案。2026-11-13 用 gen_project 實測:沒有這行時,
+# seg_coco_320 的 vela_summary.csv(以 CRLF 算 md5)在 autocrlf=false 的 clone 被拒;有這行時兩種都通過。
 models/** -text
 *.tflite binary
