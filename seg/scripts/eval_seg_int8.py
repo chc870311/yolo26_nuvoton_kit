@@ -15,11 +15,13 @@ has to reproduce these steps:
 worth stating, because the file is easy to over-trust.  What happens BEFORE the model is only
 approximated here: your board's camera hands over a colour depth and a framing that a folder
 of val images does not have.  Two known gaps, one measured and one not:
-  - **colour depth**: the sensor path is RGB565, not 8 bits per channel.  Measured cost on
-    the developers' single-class models: **-0.0015 to -0.0026 mask IoU** across three
-    checkpoint/ratio combinations -- comparable to, and at the top end slightly above, the
-    +-0.002 run-to-run noise band.  `--rgb565` reproduces it; see `rgb565_roundtrip` for why
-    it is off by default and what it does and does not establish.
+  - **colour depth**: the sensor path is RGB565, not 8 bits per channel.  Across seven of the
+    developers' single-class checkpoints the mean cost runs from **+0.0002 to -0.0033 mask
+    IoU** -- but that mean is a tail: the median image moves by -0.0003, about half of all
+    images get *better*, and ten images out of 972 carry 85% of it.  **It does not shift your
+    accuracy; it occasionally destroys one frame.**  `--rgb565` reproduces it; see
+    `rgb565_roundtrip` for why it is off by default, which error bar settles it, and why the
+    mean is the wrong thing to look at.
   - **framing**: the developers' board scales by 1.0 (a 320x240 frame is padded, never
     resized) while these val images are resized to `--imgsz`.  So the letterbox path here
     and the board's are not the same operation, and the padding's effect has NOT been
@@ -113,27 +115,42 @@ def rgb565_roundtrip(im: np.ndarray) -> np.ndarray:
     single-class model emit a 0.825-confidence full-frame detection.  The identical synthetic
     texture WITHOUT this step scores 0.011.
 
-    🔴 BUT ON REAL IMAGES THE COST IS SMALL -- IT IS A FAILURE MODE ON EXTREME INPUT, NOT A
-    LARGE BIAS IN YOUR SCORES.  Measured on the full 972-image val set, three combinations:
+    🔴 IT DOES NOT SHIFT YOUR ACCURACY -- IT OCCASIONALLY DESTROYS ONE FRAME.  That
+    distinction is the whole point, and the mean hides it.  Seven checkpoints on the full
+    972-image val set give a mean difference between **+0.0002 and -0.0033** (three
+    measurably negative, two exactly zero, no relation to pruning ratio), so there is no
+    single "colour-depth cost" to quote.  But on the one pair examined per image:
 
-        ratio 0.35, seed 0:  clean 0.8734  ->  RGB565 0.8717   (-0.0017)
-        ratio 0.35, seed 3:  clean 0.8728  ->  RGB565 0.8702   (-0.0026)
-        ratio 0.50:          clean 0.8578  ->  RGB565 0.8563   (-0.0015)
+        mean difference  -0.00252   (paired SE 0.00102, t = -2.5)
+        MEDIAN           -0.00025   <- the typical image barely moves
+        517 images worse, 453 BETTER, 2 unchanged
+        the 5 worst images carry 71% of the net difference; the 10 worst, 85%
+        only 6 of 972 images move by more than 0.10, and 2 of those improve
+        5%-trimmed mean -0.00089   <- a third of the untrimmed value
 
-    Always the same direction, spread -0.0015 to -0.0026.  ⚠️ The +-0.002 run-to-run noise
-    band covers the first and third but NOT the second, so the honest statement is "about the
-    size of the noise", not "free" -- and the spread between two seeds of the SAME ratio
-    (-0.0017 vs -0.0026) is as large as the spread across ratios, so do not treat any single
-    number here as the colour-depth cost of your model.  Measure yours.
-    **Why it is a flag and not the default**: a correction this size would move every number
-    away from the published ones while being hard to distinguish from noise.  Turn it on when
-    you care about false positives on empty or dark scenes, which is where it actually bites
-    -- those frames have no ground truth and appear in no accuracy metric.
+    So the mean is a TAIL statistic, not a shift: roughly half of all images get slightly
+    better, and a handful collapse.  **That is the same phenomenon as the board's full-frame
+    false positive, one frame at a time** -- consistent with it, and it explains why the mean
+    varies ~2x between two seeds of one ratio (whether a given model happens to own a few
+    fragile frames) and why it does not track pruning ratio.
 
-    ⚠️ MEASURE IT ON THE WHOLE VAL SET.  The same seed-3 model on the first 120 images gives
-    -0.0049, nearly twice the full-set figure, and its clean score is 0.009 off the full-set
-    one.  A subset small enough to be convenient is not small enough to be safe here: the
-    quantity being measured is smaller than the subset-to-subset variation in the level.
+    ⚠️ SO DO NOT JUDGE THIS BY THE MEAN.  Compare the worst frames, and test on the empty,
+    dark and featureless scenes your camera will actually see -- they carry no ground truth,
+    so they appear in no accuracy metric at all, and that is exactly where this bites.
+    **Why it is a flag and not the default**: a mean this size, built out of a few outliers,
+    would move every published number for a reason the number cannot express.
+
+    ⚠️ JUDGE SIGNIFICANCE WITH THE PAIRED ERROR (~0.001), NOT THE +-0.002 RETRAINING BAND.
+    That band is the spread of scores when a model is RETRAINED with a different data order.
+    Here nothing is retrained -- same weights, same images, only the input colour depth
+    differs -- so that variance is absent by construction, and using it is roughly 2x too
+    lenient.  Both developers judged this effect against the wrong band first; the two
+    denominators disagree about whether the effect exists.
+
+    ⚠️ MEASURE IT ON THE WHOLE VAL SET.  The same model on the first 120 images gives
+    -0.0049, about twice the full-set figure, and its clean score is 0.009 off the full-set
+    one.  With a handful of images carrying the result, a convenient subset is not a safe
+    one: what you are measuring is smaller than the variation between subsets.
 
     BIT REPLICATION, NOT `<<3`, AND THAT IS MEASURED.  Both expansions were described to the
     developers second-hand; the board's own int8 tensors decided between them.  Each
@@ -360,7 +377,7 @@ def main():
 
     r = Runner(a.model, nc=a.nc, nm=a.nm, reg_max=a.reg_max)
     anchors = anchors_for(a.imgsz)
-    per_image, per_class_hits = [], {}
+    per_image, per_class_hits, per_image_by_stem = [], {}, {}
     empty_gt = empty_pred = 0
 
     for n, f in enumerate(files):
@@ -438,6 +455,7 @@ def main():
             ious.append(iou)
             per_class_hits.setdefault(c, []).append(iou)
         per_image.append(float(np.mean(ious)))
+        per_image_by_stem[f.stem] = float(np.mean(ious))
 
         if (n + 1) % 100 == 0:
             print(f"  {n+1}/{len(files)}  mean per-class IoU so far {np.mean(per_image):.4f}")
@@ -467,6 +485,7 @@ def main():
             "conf": a.conf, "iou": a.iou,
             "images": len(per_image), "skipped_no_gt": empty_gt, "no_detection": empty_pred,
             "mean_per_class_mask_iou": float(np.mean(per_image)),
+            "per_image": per_image_by_stem,
             "median": float(np.median(per_image)),
             "per_class": {str(c): float(np.mean(v)) for c, v in per_class_hits.items()},
         }, indent=2))
