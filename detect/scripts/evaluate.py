@@ -18,6 +18,15 @@ score INT8 TFLite predictions.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+# 🔴 讓這支腳本「自己」定錨到同一個 repo 的 src/,不要依賴環境裡的 editable install。
+# 沒有這一行的話,`import yolo26_prune` 會走 conda 環境的 .pth 檔,載到「另一個 repo」
+# 的套件 —— 而那是靜默的:程式照跑、改動不生效,看起來像「我的修改只有部分效果」。
+# 加了之後,忘記啟用對應環境也不再是無聲失敗。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
 import argparse
 import json
 import os

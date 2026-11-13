@@ -37,7 +37,7 @@ export YOLO26_VELA_BIN=/path/to/envs/yolo26_vela/bin
 ## 2. 剪
 
 ```bash
-PYTHONPATH=src python scripts/prune.py \
+python scripts/prune.py \
     --weights yolo26n.pt --out pruned_r30.pt \
     --ratio 0.30 --imgsz 320
 ```
@@ -60,7 +60,7 @@ PYTHONPATH=src python scripts/prune.py \
 ## 3. 微調
 
 ```bash
-PYTHONPATH=src python scripts/finetune.py \
+python scripts/finetune.py \
     --ckpt pruned_r30.pt --name r30 --project runs/ft \
     --imgsz 320 --epochs 100 --batch 64
 ```
