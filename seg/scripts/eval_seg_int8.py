@@ -8,8 +8,23 @@ INT8 scores ALL failed it -- so "it scored well in training" is not evidence tha
 you are about to flash works.  Run this before you believe any accuracy number.
 
 Pure numpy + cv2.  No torch, no ultralytics.  That is deliberate: **this file is the
-reference implementation of the Cortex-M55 post-processor.**  Whatever your C code does, it
+reference implementation of the Cortex-M55 POST-PROCESSOR.**  Whatever your C code does, it
 has to reproduce these steps:
+
+⚠️ **Post-processor, not the whole input pipeline** -- the scope is deliberately narrow and
+worth stating, because the file is easy to over-trust.  What happens BEFORE the model is only
+approximated here: your board's camera hands over a colour depth and a framing that a folder
+of val images does not have.  Two known gaps, one measured and one not:
+  - **colour depth**: the sensor path is RGB565, not 8 bits per channel.  Measured cost on
+    the developers' single-class models: **-0.0015 to -0.0026 mask IoU** across three
+    checkpoint/ratio combinations -- comparable to, and at the top end slightly above, the
+    +-0.002 run-to-run noise band.  `--rgb565` reproduces it; see `rgb565_roundtrip` for why
+    it is off by default and what it does and does not establish.
+  - **framing**: the developers' board scales by 1.0 (a 320x240 frame is padded, never
+    resized) while these val images are resized to `--imgsz`.  So the letterbox path here
+    and the board's are not the same operation, and the padding's effect has NOT been
+    measured on either line.  If your camera's aspect ratio differs from your training
+    images', that gap is yours to measure.
 
   1. letterbox to imgsz, RGB, /255, quantize with the input tensor's own (scale, zp)
   2. dequantize each output with ITS OWN (scale, zp)   <- why the export keeps them separate
@@ -86,6 +101,63 @@ def letterbox(im, new=320, color=114):
     left, right = int(round(dw - 0.1)), int(round(dw + 0.1))
     im = cv2.copyMakeBorder(im, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(color,) * 3)
     return im, r, (left, top)
+
+
+def rgb565_roundtrip(im: np.ndarray) -> np.ndarray:
+    """Quantize to RGB565 and expand back, the way a camera path on this board does.
+
+    WHY IT MATTERS.  A val folder is 8 bits per channel; the sensor path is RGB565, and the
+    firmware expands it back by bit replication.  That 5/6-bit quantization has zero coverage
+    in any val set, and on the developers' board it stopped being theoretical: the
+    posterization RGB565 produces on a **featureless dark surface** made the shipped
+    single-class model emit a 0.825-confidence full-frame detection.  The identical synthetic
+    texture WITHOUT this step scores 0.011.
+
+    🔴 BUT ON REAL IMAGES THE COST IS SMALL -- IT IS A FAILURE MODE ON EXTREME INPUT, NOT A
+    LARGE BIAS IN YOUR SCORES.  Measured on the full 972-image val set, three combinations:
+
+        ratio 0.35, seed 0:  clean 0.8734  ->  RGB565 0.8717   (-0.0017)
+        ratio 0.35, seed 3:  clean 0.8728  ->  RGB565 0.8702   (-0.0026)
+        ratio 0.50:          clean 0.8578  ->  RGB565 0.8563   (-0.0015)
+
+    Always the same direction, spread -0.0015 to -0.0026.  ⚠️ The +-0.002 run-to-run noise
+    band covers the first and third but NOT the second, so the honest statement is "about the
+    size of the noise", not "free" -- and the spread between two seeds of the SAME ratio
+    (-0.0017 vs -0.0026) is as large as the spread across ratios, so do not treat any single
+    number here as the colour-depth cost of your model.  Measure yours.
+    **Why it is a flag and not the default**: a correction this size would move every number
+    away from the published ones while being hard to distinguish from noise.  Turn it on when
+    you care about false positives on empty or dark scenes, which is where it actually bites
+    -- those frames have no ground truth and appear in no accuracy metric.
+
+    ⚠️ MEASURE IT ON THE WHOLE VAL SET.  The same seed-3 model on the first 120 images gives
+    -0.0049, nearly twice the full-set figure, and its clean score is 0.009 off the full-set
+    one.  A subset small enough to be convenient is not small enough to be safe here: the
+    quantity being measured is smaller than the subset-to-subset variation in the level.
+
+    BIT REPLICATION, NOT `<<3`, AND THAT IS MEASURED.  Both expansions were described to the
+    developers second-hand; the board's own int8 tensors decided between them.  Each
+    expansion can only produce a fixed set of values -- 32 levels for R/B, 64 for G -- so the
+    data is decisive: bit replication (31 -> 255) accounted for 100.0000% of content pixels
+    on all three channels of three frames, while a plain left shift (31 -> 248) accounted for
+    24-26% of R and B.
+    ⚠️ Note what idempotency would NOT have shown, since it is the obvious thing to reach
+    for: it proves the transform is stable, not that it is the firmware's -- `<<3` is
+    idempotent too.  **A self-consistent formula and the right formula look identical; what
+    separates them is the set of values each one can reach.**
+
+    THE SAME CHECK PINS THE ORDER, which is easy to get backwards.  The letterbox padding is
+    114, and 114 is not reachable by either expansion -- so the firmware converts at capture
+    and pads afterwards.  Hence this runs on the SOURCE image, before letterbox.  Applying it
+    after a resize measures something softer than the board sees, because interpolation
+    smooths away the very quantization steps that cause the problem.
+    """
+    a = im.astype(np.int32)
+    b5, g6, r5 = a[..., 0] >> 3, a[..., 1] >> 2, a[..., 2] >> 3   # cv2 order is BGR
+    b = (b5 << 3) | (b5 >> 2)
+    g = (g6 << 2) | (g6 >> 4)
+    r = (r5 << 3) | (r5 >> 2)
+    return np.stack([b, g, r], -1).astype(np.uint8)
 
 
 def dfl_expect(b: np.ndarray, reg_max: int) -> np.ndarray:
@@ -263,6 +335,12 @@ def main():
     ap.add_argument("--label-dir", required=True, help="YOLO-seg polygon labels")
     ap.add_argument("--nc", type=int, required=True, help="class count of YOUR dataset")
     ap.add_argument("--imgsz", type=int, default=320)
+    ap.add_argument("--rgb565", action="store_true",
+                    help="quantize to RGB565 and expand back before scoring, as a sensor "
+                         "path does. OFF by default so your numbers stay comparable with the "
+                         "developers' published ones; the measured cost is under the noise "
+                         "band (see rgb565_roundtrip). Turn it on when you care about false "
+                         "positives on empty or dark frames.")
     ap.add_argument("--nm", type=int, default=32, help="mask coefficient count")
     ap.add_argument("--reg-max", type=int, default=1,
                     help="1 for YOLO26 (DFL is Identity); 16 for a YOLOv8-style head")
@@ -289,6 +367,11 @@ def main():
         im0 = cv2.imread(str(f))
         if im0 is None:
             continue
+        if a.rgb565:
+            # At capture, BEFORE any resize: the 114 letterbox padding is unreachable by the
+            # sensor's expansion, which is how we know the firmware converts first and pads
+            # second.  After a resize, interpolation would smooth the quantization steps away.
+            im0 = rgb565_roundtrip(im0)
         im, _, _ = letterbox(im0, a.imgsz)
         x01 = cv2.cvtColor(im, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
         o = r.run(r.prep(x01))
