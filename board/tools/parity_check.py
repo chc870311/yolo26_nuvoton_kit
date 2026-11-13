@@ -402,12 +402,13 @@ def main() -> int:
         images += sorted(q for q in p.iterdir() if q.suffix.lower() in IMAGE_EXT
                          and not q.stem.endswith("_mask")) if p.is_dir() else [p]
 
+    port = board_run.find_port(a.port)      # before build + flash: no board stops here, not after a flash timeout
     server = project.parent / f"{dep.name}_parity"
     if not a.no_flash:
         flash_parity_server(info, server, thr, a.ref_kernels)
     run_dir = server / "board_runs" / (_dt.datetime.now().strftime("%Y%m%d-%H%M%S") + f"_{fw}x{fh}")
     run_dir.mkdir(parents=True)
-    link = ParityLink(board_run.find_port(a.port), run_dir / "uart.log")
+    link = ParityLink(port, run_dir / "uart.log")
     try:
         try:
             link.lines("[parity] ready", 15)

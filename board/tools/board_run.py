@@ -78,10 +78,15 @@ def find_uv4(explicit: str | None) -> Path:
 def find_port(explicit: str | None) -> str:
     if explicit:
         return explicit
-    ports = [p for p in serial.tools.list_ports.comports() if p.vid == NUVOTON_VID]
+    scanned = list(serial.tools.list_ports.comports())
+    ports = [p for p in scanned if p.vid == NUVOTON_VID]
     if not ports:
-        sys.exit("no Nu-Link VCOM found (USB VID 0x0416) -- is the board plugged in? "
-                 "or pass --port COMx")
+        seen = ", ".join(f"{p.device} ({p.description})" for p in scanned) or "none"
+        sys.exit(f"no Nu-Link VCOM: scanned {len(scanned)} serial port(s) [{seen}]; none has the Nu-Link "
+                 f"USB VID 0x{NUVOTON_VID:04X}.\n"
+                 "Check Device Manager: 'Ports (COM & LPT)' should list 'Nu-Link2 Virtual Com Port' and "
+                 "USB devices 'Nuvoton Nu-Link2 CMSIS-DAP'. If they are missing, replug the board's USB "
+                 "(or pass --port COMx).")
     if len(ports) > 1:
         sys.exit(f"several Nu-Link VCOMs: {[p.device for p in ports]} -- pick one with --port")
     return ports[0].device
@@ -134,8 +139,19 @@ def run_uv4(uv4: Path, mode: str, uvprojx: Path, log: Path, timeout: int) -> int
     """mode 'b' = build, 'f' = flash download. UV4 exit: 0 ok, 1 warnings, >=2 errors."""
     if log.exists():
         log.unlink()
-    proc = subprocess.run([str(uv4), f"-{mode}", str(uvprojx), "-j0", "-o", str(log)],
-                          cwd=str(uvprojx.parent), timeout=timeout)
+    try:
+        proc = subprocess.run([str(uv4), f"-{mode}", str(uvprojx), "-j0", "-o", str(log)],
+                              cwd=str(uvprojx.parent), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            tail = [l for l in log.read_text(errors="replace").splitlines() if l.strip()]
+            last = tail[-1].strip() if tail else "(empty)"
+        except OSError:
+            last = "(no log written)"
+        hint = ("\nA flash that stops at 'Load ...' usually means the probe is gone: check Device Manager for "
+                "'Nu-Link2 Virtual Com Port' and 'Nuvoton Nu-Link2 CMSIS-DAP' and replug the USB. If they are "
+                "there, open the project in Keil and press F8 once (a hidden Nu-Link dialog)." if mode == "f" else "")
+        sys.exit(f"UV4 -{mode} did not finish in {timeout} s and was stopped; {log} ends with: {last}{hint}")
     return proc.returncode
 
 
