@@ -71,8 +71,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model-dir", required=True, help="model folder: manifest.json + one *_vela.tflite (e.g. ..\\models\\detect_320)")
     ap.add_argument("--bsp", required=True, help="M55M1BSP root (contains Library/ and ThirdParty/)")
-    ap.add_argument("--out", help="output project dir (default: <workspace>/builds/<model>, the folder "
-                                  "that holds yolo26_deploy_tool)")
+    ap.add_argument("--out", help="output project dir (default: builds/<model> in the folder "
+                                  "one level above this tool's folder)")
     ap.add_argument("--name", help="Keil target / project name (default: Y26_<model>)")
     ap.add_argument("--force", action="store_true", help="replace an existing generated project")
     ap.add_argument("--labels", help="text file, one class name per line")
