@@ -15,13 +15,14 @@ has to reproduce these steps:
 worth stating, because the file is easy to over-trust.  What happens BEFORE the model is only
 approximated here: your board's camera hands over a colour depth and a framing that a folder
 of val images does not have.  Two known gaps, one measured and one not:
-  - **colour depth**: the sensor path is RGB565, not 8 bits per channel.  Across seven of the
-    developers' single-class checkpoints the typical image loses **-0.0002 to -0.0005 mask
-    IoU** (median; trimmed mean agrees, negative on all seven) -- while a handful of
-    individual frames fall apart completely.  **Report the median, not the mean**: the raw
-    mean runs +0.0002 to -0.0033 and reads as zero on two checkpoints purely because their
-    tails cancel.  `--rgb565` reproduces it; see `rgb565_roundtrip` for which error bar
-    settles it and why the mean misleads here.
+  - **colour depth**: the sensor path is RGB565, not 8 bits per channel.  Measured across
+    seven of the developers' single-class checkpoints: the typical image loses **-0.0008
+    mask IoU** (5%-trimmed, pooled +-0.0001 -- one constant fits all seven), and the whole
+    set including the tail loses **-0.0016**, because a handful of individual frames fall
+    apart entirely.  **Judge it with a trimmed mean, not the raw mean**: per checkpoint the
+    raw mean swings +0.0002 to -0.0033 and reads as zero twice, and that swing is its own
+    sampling noise rather than a cost that varies.  `--rgb565` reproduces it; see
+    `rgb565_roundtrip` for which error bar settles it and why the mean misleads here.
   - **framing**: the developers' board scales by 1.0 (a 320x240 frame is padded, never
     resized) while these val images are resized to `--imgsz`.  So the letterbox path here
     and the board's are not the same operation, and the padding's effect has NOT been
@@ -115,29 +116,33 @@ def rgb565_roundtrip(im: np.ndarray) -> np.ndarray:
     single-class model emit a 0.825-confidence full-frame detection.  The identical synthetic
     texture WITHOUT this step scores 0.011.
 
-    🔴 IT IS TWO THINGS AT ONCE: a tiny consistent shift, plus a heavy tail where individual
-    frames collapse.  Mixing them up is what makes the mean useless here.  Across seven of
-    the developers' checkpoints on the full 972-image val set:
+    🔴 IT IS TWO THINGS AT ONCE, AND THEY NEED TWO DIFFERENT NUMBERS.  Across seven of the
+    developers' checkpoints on the full 972-image val set:
 
-                        median     5%-trimmed mean     raw mean
-        seven points   -0.0002     -0.0003             +0.0002
-          ...          to           to                 to
-                       -0.0005     -0.0011             -0.0033
+        typical image (5%-trimmed mean, pooled):  -0.0008  +- 0.0001
+        whole set including the tail (raw mean):  -0.0016   (per checkpoint: +0.0002..-0.0033)
 
-    **The median and the trimmed mean are negative on all seven; the raw mean is not** -- it
-    swings from +0.0002 to -0.0033 and lands on *zero* for two checkpoints.  Those two zeros
-    are not "no cost": their positive tail happens to cancel the negative one (one of them
-    has single images moving +0.50, +0.55, +0.68).
+    **Both are real and they answer different questions.** The first is what a normal frame
+    loses; the second is what your averaged score loses, and the gap between them *is* the
+    tail -- a handful of frames collapsing is lost accuracy, not an artefact to trim away.
+    Quote -0.0008 as "the cost" and you understate the aggregate drop by half.
 
-    What one pair looks like per image (ratio 0.35, verified independently by both
-    developers): mean -0.00252, paired SE 0.00102, t = -2.5 -- but **median -0.00025**, 517
-    images worse against **453 better**, and the 10 worst images carrying **85%** of the net
-    difference.  Only 6 images of 972 move by more than 0.10, and 2 of those improve.
+    ⚠️ But the per-checkpoint SPREAD of the raw mean is not real.  It looks like the cost
+    varies by model -- it swings +0.0002 to -0.0033 and reads as *zero* on two checkpoints --
+    and the developers believed that for two revisions.  A heterogeneity test says otherwise:
+    the scatter across the seven is what pure sampling noise would produce (Q = 6.1, df 6,
+    critical 12.59), and one constant fits all seven.  The two "zeros" are a large positive
+    tail cancelling the negative one, not an absence of cost.
+
+    What one pair looks like per image (ratio 0.35, computed independently by both
+    developers and agreeing to the digit): raw mean -0.00252 (SE 0.00102, t -2.5), trimmed
+    -0.00089 (bootstrap SE 0.00027, **t -3.3**), median -0.00025.  517 images worse against
+    **453 better**; the 10 worst carry **85%** of the net difference; only 6 of 972 move by
+    more than 0.10, and 2 of those improve.
 
     **So the typical image loses a little, and a handful of frames fall apart.** The second
     half is the same phenomenon as the board's full-frame false positive, one frame at a
-    time; it is also why the mean varies ~2x between two seeds of one ratio (whether a model
-    happens to own a few fragile frames) and why it does not track pruning ratio at all.
+    time.
 
     ⚠️ HOW TO READ IT.  Run with `--out` twice (once with `--rgb565`) and difference the
     `per_image` maps.  Then, in this order and BEFORE you look at the mean:
@@ -146,11 +151,14 @@ def rgb565_roundtrip(im: np.ndarray) -> np.ndarray:
         sign test (how many images got worse vs better)
         only then the mean, knowing a handful of frames may own it
 
-    On the developers' seven checkpoints the **sign test was the best of the four**: 7/7 in
-    the same direction and 5/7 significant on its own, against 5/7 and 3/7 for the paired
-    t -- because "did most images get worse" cannot be swung by ten outliers.  Print all
-    three up front rather than reaching for them once you suspect a tail: whether there is a
-    tail is precisely what you do not know yet.
+    On the developers' seven checkpoints the **5%-trimmed mean won on every axis**: 7/7 in
+    the same direction, 6/7 significant on a single checkpoint, pooled |t| 7.4 -- against
+    5/7, 3/7 and 3.9 for the raw mean.  (Sign test came second; the median is consistent but
+    weak.)  The reason is the tail: on one checkpoint the trimmed mean's bootstrap SE is
+    0.00027 against the raw mean's 0.00102, **3.8x tighter on the same 972 images**.
+    ⭐ So one checkpoint is enough IF you use the right statistic -- what is scarce here is
+    not data, it is the estimator.  Print all three up front rather than reaching for them
+    once you suspect a tail: whether there is a tail is precisely what you do not know yet.
 
     ⚠️ THEN GO LOOK AT THE WORST FRAMES -- two shortcuts that do not work:
       - **You cannot screen by brightness.**  Damaged frames do skew darker (consistent
