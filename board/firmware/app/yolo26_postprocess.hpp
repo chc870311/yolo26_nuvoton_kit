@@ -6,8 +6,9 @@
  * in every manifest was measured with it:
  *   detect : kit detect/scripts/eval_tflite.py (same decode: ltrb x stride, anchors at
  *            cell centres +0.5, class-aware NMS)
- *   segment: the same box decode and NMS plus the mask head (its PC reference script is
- *            not part of the kit)
+ *   segment: kit seg/scripts/eval_seg_int8.py (the same box decode and NMS, plus the mask
+ *            head: sigmoid(coef @ proto), upsample, crop to the box, threshold 0.5 -- and
+ *            for survivors only, which is why proto @ coef is kept out of the NPU graph)
  *
  * YOLO26 differences from the Nuvoton YOLOv8 sample (all silent if done wrong):
  *   - reg_max = 1: the box branch is 4 raw ltrb distances, NO DFL softmax
