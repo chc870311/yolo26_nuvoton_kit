@@ -139,12 +139,29 @@ def rgb565_roundtrip(im: np.ndarray) -> np.ndarray:
     time; it is also why the mean varies ~2x between two seeds of one ratio (whether a model
     happens to own a few fragile frames) and why it does not track pruning ratio at all.
 
-    ⚠️ SO DO NOT JUDGE THIS BY THE MEAN -- use the median or a trimmed mean, and then go look
-    at the worst frames.  Test on the empty, dark and featureless scenes your camera will
-    actually see: damaged frames do skew darker, but darkness does NOT predict damage
-    (association shows up only in the tail, global correlation ~0), so you cannot screen for
-    it -- you have to look.  Those frames carry no ground truth, appear in no accuracy
-    metric, and are exactly where this bites.
+    ⚠️ HOW TO READ IT.  Run with `--out` twice (once with `--rgb565`) and difference the
+    `per_image` maps.  Then, in this order and BEFORE you look at the mean:
+
+        median and 5%-trimmed mean   -- the centre, immune to the tail
+        sign test (how many images got worse vs better)
+        only then the mean, knowing a handful of frames may own it
+
+    On the developers' seven checkpoints the **sign test was the best of the four**: 7/7 in
+    the same direction and 5/7 significant on its own, against 5/7 and 3/7 for the paired
+    t -- because "did most images get worse" cannot be swung by ten outliers.  Print all
+    three up front rather than reaching for them once you suspect a tail: whether there is a
+    tail is precisely what you do not know yet.
+
+    ⚠️ THEN GO LOOK AT THE WORST FRAMES -- two shortcuts that do not work:
+      - **You cannot screen by brightness.**  Damaged frames do skew darker (consistent
+        across all seven checkpoints), but the global correlation is ~0: the association
+        exists only in the tail.  Brightness finds some and misses most.
+      - **You cannot reuse a high-risk frame list after retraining.**  Which frames are
+        fragile is model-specific: across seven checkpoints the ten worst frames overlapped
+        by 0.8 on average (chance would be 0.1 -- above chance, but still mostly disjoint).
+        Audit again after every retrain.
+    And test the empty, dark, featureless scenes your camera will actually see: they carry
+    no ground truth, appear in no accuracy metric, and are exactly where this bites.
     **Why it is a flag and not the default**: a shift this small, reported through a mean
     this unstable, would move every published number for a reason the number cannot express.
 
