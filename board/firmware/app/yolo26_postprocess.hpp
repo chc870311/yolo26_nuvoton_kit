@@ -2,10 +2,12 @@
  * @file  yolo26_postprocess.hpp
  * @brief YOLO26 detect / segment post-processing for the Cortex-M55.
  *
- * Behaviour follows the server-side PC references exactly, because the PC INT8 accuracy
- * in every manifest was measured with them:
- *   detect : yolo26_prune  deploy:tools/eval_tflite.py
- *   segment: yolo26_seg    deploy:tools/postprocess_reference.py
+ * Behaviour follows the PC INT8 reference post-processing exactly, because the accuracy
+ * in every manifest was measured with it:
+ *   detect : kit detect/scripts/eval_tflite.py (same decode: ltrb x stride, anchors at
+ *            cell centres +0.5, class-aware NMS)
+ *   segment: the same box decode and NMS plus the mask head (its PC reference script is
+ *            not part of the kit)
  *
  * YOLO26 differences from the Nuvoton YOLOv8 sample (all silent if done wrong):
  *   - reg_max = 1: the box branch is 4 raw ltrb distances, NO DFL softmax

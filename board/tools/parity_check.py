@@ -1,8 +1,8 @@
 #!/usr/bin/env python
 """Board-vs-PC parity: does the board compute exactly what the PC int8 model computes?
 
-    python tools/parity_check.py --project ..\\builds\\hairseg_p35 ^
-                                 --images ..\\yolo26_seg_deploy\\testdata\\hair [--frame 320x320]
+    python tools/parity_check.py --project builds\\seg_hair_320 ^
+                                 --images <folder of test images> [--frame 320x320]
 
 The accuracy in manifest.json (accuracy_pc) was measured on the PC with the int8 .tflite.
 It carries over to the board only if the board produces the same numbers for the same
