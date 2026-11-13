@@ -111,10 +111,15 @@ def rgb565_roundtrip(im: np.ndarray) -> np.ndarray:
 
     WHY IT MATTERS.  A val folder is 8 bits per channel; the sensor path is RGB565, and the
     firmware expands it back by bit replication.  That 5/6-bit quantization has zero coverage
-    in any val set, and on the developers' board it stopped being theoretical: the
-    posterization RGB565 produces on a **featureless dark surface** made the shipped
-    single-class model emit a 0.825-confidence full-frame detection.  The identical synthetic
-    texture WITHOUT this step scores 0.011.
+    in any val set.  In a controlled synthetic test the developers put the same featureless
+    dark texture through the single-class model twice: **with** the RGB565 round-trip it drew
+    a 0.825-confidence full-frame detection, **without** it, 0.011.
+    ⚠️ That pair is a measurement on synthetic input and nothing more.  A similar full-frame
+    detection was once seen on a board, but that was never traced -- the camera was lying
+    face-down on a desk at the time, which is a degenerate scene in its own right -- and the
+    investigation was closed as out of scope.  **Do not read the synthetic result as a
+    diagnosis of any particular field failure**; read it as "this colour path can make
+    featureless frames behave unlike anything in your val set".
 
     🔴 IT IS TWO THINGS AT ONCE, AND THEY NEED TWO DIFFERENT NUMBERS.  Across seven of the
     developers' checkpoints on the full 972-image val set:
@@ -140,9 +145,8 @@ def rgb565_roundtrip(im: np.ndarray) -> np.ndarray:
     **453 better**; the 10 worst carry **85%** of the net difference; only 6 of 972 move by
     more than 0.10, and 2 of those improve.
 
-    **So the typical image loses a little, and a handful of frames fall apart.** The second
-    half is the same phenomenon as the board's full-frame false positive, one frame at a
-    time.
+    **So the typical image loses a little, and a handful of frames fall apart.** It is the
+    second half that should worry you, and it is the half an averaged score cannot show.
 
     ⚠️ HOW TO READ IT.  Run with `--out` twice (once with `--rgb565`) and difference the
     `per_image` maps.  Then, in this order and BEFORE you look at the mean:
