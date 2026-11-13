@@ -10,6 +10,13 @@
  * letterboxing; the accuracy in the manifests was measured with letterboxing, so we keep it.
  * With a 320x240 frame and a 320x320 model the ratio is exactly 1: no resampling at all,
  * just 40 grey rows above and below.
+ *
+ * Order matters for anyone simulating the board on a PC: the camera quantises to RGB565
+ * FIRST; every image pixel is expanded from 5/6 bits (bit replication, Unpack565) before
+ * any resizing, and the 114 padding is written in 8-bit afterwards, never quantised.  So a
+ * PC model of the board does the RGB565 round trip on the camera frame, before resize and
+ * letterbox -- doing it after the letterbox also quantises the 114 border and gives a
+ * different (softer) input than the board's.
  */
 #ifndef YOLO26_PREPROCESS_HPP
 #define YOLO26_PREPROCESS_HPP

@@ -30,6 +30,9 @@ input.  This checks that, end to end, for any number of images:
 --frame 320x240 is what the camera produces (40 grey rows above and below in the model
 input); --frame 320x320 reproduces the server's evaluation framing for square images (no
 padding).  Needs numpy, opencv, ai-edge-litert, pyserial (conda env y26deploy), Keil, board.
+--reference: the PC reference post-processing (letterbox, anchors, NMS) to compare against;
+by default tools/postprocess_reference.py or tools/eval_tflite.py of the model's repo, or in
+the kit seg/scripts/eval_seg_int8.py or detect/scripts/eval_tflite.py.
 Exit code 0 = the board matched the PC reference kernels on every image.
 """
 
@@ -76,6 +79,27 @@ def load_module(path: Path):
     finally:
         sys.dont_write_bytecode = old
     return mod
+
+
+def find_reference(dep, given):
+    """The PC reference post-processing the board is compared with.  models/<name>/ sits in a
+    repo whose tools/ (model repos) or detect|seg/scripts/ (partner kit) holds it."""
+    if given:
+        p = Path(given).resolve()
+        if not p.is_file():
+            sys.exit(f"--reference {given}: no such file")
+        return p
+    root = Path(dep.model_dir).resolve().parent.parent
+    if dep.task == "segment":
+        cands = [root / "tools" / "postprocess_reference.py", root / "seg" / "scripts" / "eval_seg_int8.py"]
+    else:
+        cands = [root / "tools" / "eval_tflite.py", root / "detect" / "scripts" / "eval_tflite.py"]
+    for p in cands:
+        if p.is_file():
+            return p
+    looked = "".join(f"\n  {p}" for p in cands)
+    sys.exit(f"no PC reference post-processing found for {dep.model_dir}; looked for:{looked}\n"
+             "pass --reference <file>")
 
 
 # ------------------------------------------------------------------------------- frames
@@ -355,6 +379,8 @@ def main() -> int:
     ap.add_argument("--port", help="serial port (default: the Nu-Link VCOM)")
     ap.add_argument("--ref-kernels", action="store_true",
                     help="parity server with the BSP's TFLM reference BATCH_MATMUL / TRANSPOSE")
+    ap.add_argument("--reference", help="PC reference post-processing .py (default: found next to the model "
+                                        "folder, e.g. ../seg/scripts/eval_seg_int8.py in the kit)")
     a = ap.parse_args()
 
     project = Path(a.project).resolve()
@@ -362,8 +388,9 @@ def main() -> int:
     dep = load(info["model_dir"])
     fw, fh = ([int(v) for v in a.frame.lower().split("x")] if a.frame else (info.get("camera") or [320, 240]))
     thr = info["thresholds"]
-    tools = Path(dep.model_dir).parent.parent / "tools"
-    refmod = load_module(tools / ("postprocess_reference.py" if dep.task == "segment" else "eval_tflite.py"))
+    ref_path = find_reference(dep, a.reference)
+    print(f"== PC reference post-processing: {ref_path}")
+    refmod = load_module(ref_path)
     cmp = load_module(TOOL / "tests" / "host" / "compare_reference.py")
     cap = int(re.search(r"#define Y26_MAX_CANDIDATES\s+(\d+)",
                         (project / "generated" / "model_config.hpp").read_text(encoding="utf-8")).group(1))

@@ -17,7 +17,7 @@ kit 裡的位置：板端工具在 `board\`，三個模型在 kit 根目錄的 `
 | Device pack | `Nuvoton.NuMicroM55_DFP` 1.0.1。沒裝的話用 Keil 附的 cpackget：`Keil_v5\ARM\cmsis-toolbox\bin\cpackget add Nuvoton::NuMicroM55_DFP@1.0.1` |
 | BSP | [M55M1BSP](https://github.com/OpenNuvoton/M55M1BSP) **V3.01.004**，要**放在路徑短的地方**（見第 9 節第 3 條） |
 | Nu-Link Keil Driver | **3.22**（附 ICE 韌體 7946）。安裝時路徑要選 Keil 實際所在的資料夾 |
-| Python | 3.8 以上。`gen_project.py` 只用標準函式庫；`board_run.py` 要 `pyserial`；`live_view.py` 要 `numpy` + `pyserial`（Tkinter 隨 Python 附） |
+| Python | 3.8 以上。`gen_project.py` 只用標準函式庫；`board_run.py` 要 `pyserial`；`live_view.py` 要 `numpy` + `pyserial`（Tkinter 隨 Python 附）；`parity_check.py` 要 `numpy`、`opencv-python`、`ai-edge-litert`、`pyserial` |
 | 板子 | NuMaker-M55M1 + HM1055 攝影機模組。不需要 SD 卡、外接 RAM 或 LCD |
 
 ## 2. 輸入：模型資料夾
@@ -105,6 +105,28 @@ UART 每 30 張印一次：
 
 開機時還會印 TFLM 實際用掉的 `arena_used_bytes`。
 
+### 確認板子跟 PC 的結果逐位元相同
+
+```bat
+python -m pip install numpy opencv-python ai-edge-litert pyserial
+python tools\parity_check.py --project builds\seg_hair_320 --images <一個放圖片的資料夾> --frame 320x240
+```
+
+- 會另外產生並燒錄一個「parity server」版本（`builds\<名>_parity\`）。它不用攝影機，改從 UART 收 PC 送來的畫面。
+- 每張圖會先轉成 RGB565，再送給板子。同一張圖也會在 PC 上用 int8 `.tflite` 跑一次，然後比對三樣東西：
+  - 輸入張量和每個輸出的 CRC-32；
+  - 偵測結果；
+  - 分割的 mask。
+- PC 端跑兩次：
+  - 用 TFLite 參考 kernel 跑：板子必須跟它**逐位元相同**，exit code 0 表示全部相同。
+  - 用預設的 XNNPACK 跑：準度是用它量的，這次只列出差多少。
+- PC 端的後處理參考實作會自動從模型資料夾旁邊找：
+  - 分割：`..\seg\scripts\eval_seg_int8.py`
+  - 偵測：`..\detect\scripts\eval_tflite.py`
+  - 放在別的地方就用 `--reference <檔案>` 指定。
+- 結果放在 `builds\<名>_parity\board_runs\<時間>\`，裡面有每張圖的 `parity.json`、`parity.png`，以及 `summary.json`。
+- 改了前處理、後處理或 op resolver 之後，請用這個工具確認。
+
 ## 5. 看畫面（PC 端）
 
 ```bat
@@ -148,6 +170,9 @@ YOLO26 跟 Nuvoton 的 YOLOv8 範例有幾個差異，**都已經處理好了**�
 | 頭髮分割 | `seg_hair_320` | 87.3 mask IoU | 64.2 + 9.2·N + 0.0009·A ms | 1.50 MB | 0.62 MB |
 
 - 分割的時間跟畫面內容有關：N 是偵測到的物體數；A 是這些框在 320×240 畫面上的總面積（像素），整個畫面是 76,800。
+- **頭髮模型對著沒有特徵的暗面（暗桌面、暗牆）時，可能框出整個畫面，畫面會卡一下**（一個整幅框約多 77 ms，總時間約 145 ms）。
+  - 卡頓來自後處理要畫一個整幅的遮罩，不是板子故障。
+  - 這個框本身是模型的誤報：板子跟 PC 的結果逐位元相同，所以不是部署造成的。
 - 1 MB = 1024 KiB。
 - **參數量有兩種算法，引用時要寫清楚是哪一種。** 偵測模型融合 Conv+BN 之後（也就是匯出、上板的那份）是 1.46 M，沒融合的 `.pt` 是 1.62 M。
 
