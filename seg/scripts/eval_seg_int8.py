@@ -16,12 +16,12 @@ worth stating, because the file is easy to over-trust.  What happens BEFORE the 
 approximated here: your board's camera hands over a colour depth and a framing that a folder
 of val images does not have.  Two known gaps, one measured and one not:
   - **colour depth**: the sensor path is RGB565, not 8 bits per channel.  Across seven of the
-    developers' single-class checkpoints the mean cost runs from **+0.0002 to -0.0033 mask
-    IoU** -- but that mean is a tail: the median image moves by -0.0003, about half of all
-    images get *better*, and ten images out of 972 carry 85% of it.  **It does not shift your
-    accuracy; it occasionally destroys one frame.**  `--rgb565` reproduces it; see
-    `rgb565_roundtrip` for why it is off by default, which error bar settles it, and why the
-    mean is the wrong thing to look at.
+    developers' single-class checkpoints the typical image loses **-0.0002 to -0.0005 mask
+    IoU** (median; trimmed mean agrees, negative on all seven) -- while a handful of
+    individual frames fall apart completely.  **Report the median, not the mean**: the raw
+    mean runs +0.0002 to -0.0033 and reads as zero on two checkpoints purely because their
+    tails cancel.  `--rgb565` reproduces it; see `rgb565_roundtrip` for which error bar
+    settles it and why the mean misleads here.
   - **framing**: the developers' board scales by 1.0 (a 320x240 frame is padded, never
     resized) while these val images are resized to `--imgsz`.  So the letterbox path here
     and the board's are not the same operation, and the padding's effect has NOT been
@@ -115,30 +115,38 @@ def rgb565_roundtrip(im: np.ndarray) -> np.ndarray:
     single-class model emit a 0.825-confidence full-frame detection.  The identical synthetic
     texture WITHOUT this step scores 0.011.
 
-    🔴 IT DOES NOT SHIFT YOUR ACCURACY -- IT OCCASIONALLY DESTROYS ONE FRAME.  That
-    distinction is the whole point, and the mean hides it.  Seven checkpoints on the full
-    972-image val set give a mean difference between **+0.0002 and -0.0033** (three
-    measurably negative, two exactly zero, no relation to pruning ratio), so there is no
-    single "colour-depth cost" to quote.  But on the one pair examined per image:
+    🔴 IT IS TWO THINGS AT ONCE: a tiny consistent shift, plus a heavy tail where individual
+    frames collapse.  Mixing them up is what makes the mean useless here.  Across seven of
+    the developers' checkpoints on the full 972-image val set:
 
-        mean difference  -0.00252   (paired SE 0.00102, t = -2.5)
-        MEDIAN           -0.00025   <- the typical image barely moves
-        517 images worse, 453 BETTER, 2 unchanged
-        the 5 worst images carry 71% of the net difference; the 10 worst, 85%
-        only 6 of 972 images move by more than 0.10, and 2 of those improve
-        5%-trimmed mean -0.00089   <- a third of the untrimmed value
+                        median     5%-trimmed mean     raw mean
+        seven points   -0.0002     -0.0003             +0.0002
+          ...          to           to                 to
+                       -0.0005     -0.0011             -0.0033
 
-    So the mean is a TAIL statistic, not a shift: roughly half of all images get slightly
-    better, and a handful collapse.  **That is the same phenomenon as the board's full-frame
-    false positive, one frame at a time** -- consistent with it, and it explains why the mean
-    varies ~2x between two seeds of one ratio (whether a given model happens to own a few
-    fragile frames) and why it does not track pruning ratio.
+    **The median and the trimmed mean are negative on all seven; the raw mean is not** -- it
+    swings from +0.0002 to -0.0033 and lands on *zero* for two checkpoints.  Those two zeros
+    are not "no cost": their positive tail happens to cancel the negative one (one of them
+    has single images moving +0.50, +0.55, +0.68).
 
-    ⚠️ SO DO NOT JUDGE THIS BY THE MEAN.  Compare the worst frames, and test on the empty,
-    dark and featureless scenes your camera will actually see -- they carry no ground truth,
-    so they appear in no accuracy metric at all, and that is exactly where this bites.
-    **Why it is a flag and not the default**: a mean this size, built out of a few outliers,
-    would move every published number for a reason the number cannot express.
+    What one pair looks like per image (ratio 0.35, verified independently by both
+    developers): mean -0.00252, paired SE 0.00102, t = -2.5 -- but **median -0.00025**, 517
+    images worse against **453 better**, and the 10 worst images carrying **85%** of the net
+    difference.  Only 6 images of 972 move by more than 0.10, and 2 of those improve.
+
+    **So the typical image loses a little, and a handful of frames fall apart.** The second
+    half is the same phenomenon as the board's full-frame false positive, one frame at a
+    time; it is also why the mean varies ~2x between two seeds of one ratio (whether a model
+    happens to own a few fragile frames) and why it does not track pruning ratio at all.
+
+    ⚠️ SO DO NOT JUDGE THIS BY THE MEAN -- use the median or a trimmed mean, and then go look
+    at the worst frames.  Test on the empty, dark and featureless scenes your camera will
+    actually see: damaged frames do skew darker, but darkness does NOT predict damage
+    (association shows up only in the tail, global correlation ~0), so you cannot screen for
+    it -- you have to look.  Those frames carry no ground truth, appear in no accuracy
+    metric, and are exactly where this bites.
+    **Why it is a flag and not the default**: a shift this small, reported through a mean
+    this unstable, would move every published number for a reason the number cannot express.
 
     ⚠️ JUDGE SIGNIFICANCE WITH THE PAIRED ERROR (~0.001), NOT THE +-0.002 RETRAINING BAND.
     That band is the spread of scores when a model is RETRAINED with a different data order.
