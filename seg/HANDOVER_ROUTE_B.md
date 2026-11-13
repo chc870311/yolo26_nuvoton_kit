@@ -30,7 +30,24 @@ python scripts/prune.py --weights runs/train/myroot/weights/best.pt \
 python scripts/finetune.py --ckpt runs/prune/r30.pt --name ft_r30 \
        --project $PWD/runs/prune_ft --data <你的資料集.yaml> \
        --imgsz 320 --epochs 100 --batch 64
+
+# ⑤ 🔴 量 INT8 的準度 —— 匯出之後、相信任何數字之前
+#    同一支腳本也吃 FP32 的 .onnx,所以兩邊用的是同一套後處理,差值就是量化的代價
+python scripts/eval_seg_int8.py --model runs/export/ft_r30/*_full_integer_quant.tflite \
+       --img-dir <你的>/images/val --label-dir <你的>/labels/val --nc <你的類別數>
+python scripts/eval_seg_int8.py --model runs/onnx/ft_r30.onnx \
+       --img-dir <你的>/images/val --label-dir <你的>/labels/val --nc <你的類別數>
 ```
+
+🔴 **第 ⑤ 步不是選配。** 開發方量過一整批迭代剪枝的模型:**FP32 全部過 0.2 部署門檻、
+INT8 全部不過**(量化損失從 5.0% 漲到 13.4%)。**「訓練時分數很好」不是「燒進去能用」的證據**,
+而 FP32 和 INT8 的排序在這個硬體上真的會反過來(HardSwish 就是這樣選出來的)。
+
+⚠️ **`eval_seg_int8.py` 量的是「每個類別各自的語意遮罩 IoU,再對類別平均」** ——
+純 numpy + cv2、不需要 torch,而且**它就是 M55 後處理的參考實作**,你的 C code 要重現它那幾步。
+**它不是 mask mAP**:它看得見邊界品質和類別對不對,但看不見同類相鄰物件有沒有被分開
+(兩個黏在一起的同類物件合成一塊照樣得 1.0)。要 instance 層級的 mAP 得用 COCO 格式的標註,
+**那支不在這個套件裡 —— 需要就跟我們說。**
 
 ⚠️ **上面兩個旗標的值不要照抄,它們是「這條路線的開發者用了什麼」而不是「建議值」:**
 
