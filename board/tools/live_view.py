@@ -2,7 +2,7 @@
 """Live view on the PC: what the board's camera sees, with the board's own results on top.
 
     python gen_project.py ... --stream --uart-baud 921600            (a stream build)
-    python tools/live_view.py --project ..\\builds\\hairseg_p35_live [--flash]
+    python tools/live_view.py --project builds\\seg_hair_320_live [--flash]
 
 The firmware (gen_project.py --stream N) sends every Nth camera frame over the UART,
 subsampled (--stream-step, default 160x120) and BEFORE anything is painted on it, followed

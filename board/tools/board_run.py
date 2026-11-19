@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Flash a generated project onto the NuMaker-M55M1, capture its UART and check it.
 
-    python tools/board_run.py --project ..\\builds\\hairseg_p35 [--build]
+    python tools/board_run.py --project builds\\seg_hair_320 [--build]
 
 Replaces "download in the Keil GUI, then watch Tera Term":
   1. (--build) UV4 -b      build the project headlessly
