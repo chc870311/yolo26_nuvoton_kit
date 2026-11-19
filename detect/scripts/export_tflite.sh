@@ -30,14 +30,16 @@ echo "== onnx -> int8 tflite =="
 
 echo
 echo "== vela =="
-# Vela only reads configs that live under its own config_files/ tree, so install ours.
-VCFG="$(dirname "$(dirname "$V")")/lib/python3.10/site-packages/ethosu/config_files/Nuvoton"
-mkdir -p "$VCFG" && cp "$HERE/../configs/vela_m55m1.ini" "$VCFG/vela.ini"
+# Vela resolves a RELATIVE --config under its own config_files/ tree (a ./ prefix does not
+# escape it); only an absolute path is read as a plain file.  So pass ours by absolute path
+# and copy nothing into the vela env.
+CFG="$(cd "$HERE/../configs" && pwd)/vela_m55m1.ini"
+[ -f "$CFG" ] || { echo "missing vela config: $CFG" >&2; exit 1; }
 
 "$V/vela" "$TFL" \
   --accelerator-config=ethos-u55-256 \
   --optimise Size \
-  --config Nuvoton/vela.ini \
+  --config "$CFG" \
   --memory-mode=Shared_Sram \
   --system-config=Ethos_U55_High_End_Embedded \
   --output-dir="$OUT/vela" 2>&1 | tee "$OUT/vela.log"
