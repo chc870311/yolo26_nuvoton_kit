@@ -13,8 +13,8 @@ onnx2tf mean/std arguments stay identity:
 
 Calibration should mirror deployment.  If the board's ISP produces its 320x320 frames with
 a different resampler than cv2, regenerate this from frames captured through the real
-device pipeline -- in practice that mismatch costs more accuracy than anything in the
-quantizer.
+device pipeline: the quantization ranges are set from these images, and a preprocessing
+mismatch costs INT8 accuracy without any error.
 """
 
 from __future__ import annotations

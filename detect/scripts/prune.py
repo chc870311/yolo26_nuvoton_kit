@@ -7,8 +7,7 @@ Ordering matters:
   * ``_v2`` first, because DepGraph cannot prune a chunk()'d conv.
   * activation swap AFTER pruning: GroupMagnitudeImportance scores weights only, so the
     activation is irrelevant to what gets removed, and doing both before one fine-tune
-    lets a single budget repair both perturbations.  Record the mAP after the swap but
-    before fine-tuning separately, or you cannot attribute the recovery.
+    lets a single budget repair both perturbations.
 
 Saves FP32 with ``train_args`` -- see yolo26_prune.patches.no_half for why half precision
 destroys a pruned model, and note that a checkpoint without ``train_args`` loses imgsz,
@@ -71,43 +70,41 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--ratio", type=float, default=0.30,
                     help="channel pruning ratio; 0 = transform + activation swap only, which "
-                         "is how the unpruned control group gets the same graph as A and B")
+                         "gives an unpruned model the same graph as a pruned one")
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--head-mode", choices=["frozen", "dw_free", "intermediates"], default="frozen")
     ap.add_argument("--round-to", type=int, default=1,
                     help="通道對齊量。預設 1:真正的硬體量子是 16 不是 8,所以 8 既有取整懸崖"
                          "的風險又買不到 SRAM;而 1 結構上踩不到懸崖(沒有量子可以掉下去),"
-                         "而懸崖不留任何 log。要省 SRAM 請試 16 並自己量 —— 見 README")
+                         "而懸崖不留任何 log。要省 SRAM 請試 16 並自己量 —— 見 HANDOVER_ROUTE_A.md 第 2 節")
     ap.add_argument("--act", choices=["silu", "relu6", "relu", "tanh", "hardswish", "leakyrelu"],
                     default="silu",
                     help="activation to swap SiLU for, AFTER pruning (importance scores weights, "
                          "not activations, so the order is free and one fine-tune repairs both). "
-                         "Ethos-U55 cost, measured on the dense model @320: silu 61.50 ms "
-                         "(LOGISTIC+MUL = two ops), hardswish 41.17 ms (one NPU op), "
-                         "relu6 32.10 ms (fused into the conv, zero cost).")
+                         "On Ethos-U55: silu = LOGISTIC+MUL (two ops), hardswish = one NPU op, "
+                         "relu6 = fused into the conv.")
     ap.add_argument("--relu6", action="store_true", help="deprecated alias for --act relu6")
     ap.add_argument("--importance",
                     choices=["magnitude", "taylor", "taylor_bnfix", "lamp", "activation"],
                     default="lamp",
                     help="taylor scores |w * dL/dw| on the real detection loss (what "
                          "Isomorphic Pruning actually uses, with cross-entropy, on ImageNet) "
-                         "but see pitfall 27 -- its BN term is silently missing, which is why "
+                         "but torch-pruning silently drops its BN term, which is why "
                          "taylor_bnfix exists (same criterion with BN gamma actually scored); "
                          "lamp normalises within each group so a layer always keeps a survivor; "
                          "activation scores a channel by E[|x|] measured on calibration data, "
                          "forward passes only -- the CNN analogue of activation-aware LLM "
-                         "quantisation, and the direct test of whether the front matters "
-                         "because its activations are large rather than because it is first; "
+                         "quantisation; "
                          "magnitude scores weights alone and cannot tell what a channel is for")
     ap.add_argument("--force-quantum", action="store_true",
                     help="after pruning, take every group the CLIFF left at its original width "
-                         "down to exactly --round-to. Isolates the alignment constraint from the "
-                         "library's give-up behaviour; see force_quantum's docstring. The FLOOR "
+                         "down to exactly --round-to (the library silently skips a group whose "
+                         "kept width rounds to 0); see force_quantum's docstring. The FLOOR "
                          "(a layer already as wide as the quantum) is arithmetic and stays.")
     ap.add_argument("--protect-front", type=int, default=0, metavar="K",
-                    help="also freeze every conv in the first K backbone blocks. For the "
-                         "intervention test of why round_to=8 beats round_to=1 -- NOT for "
-                         "production runs. See build_ignored_layers' docstring.")
+                    help="also freeze every conv in the first K backbone blocks, so the narrow "
+                         "front layers keep their original widths. See build_ignored_layers' "
+                         "docstring.")
     ap.add_argument("--calib-data", default="configs/coco.yaml")
     ap.add_argument("--calib-batches", type=int, default=32)
     ap.add_argument("--calib-batch", type=int, default=16)
@@ -126,8 +123,8 @@ def main():
     # dependency graph by walking grad_fn backwards from the output, so with no gradients the
     # traced graph collapses to a single node, get_all_groups() yields nothing, and step() then
     # prunes NOTHING -- silently, with no error and a happy-looking "-0.0%" log line.
-    # Round 1 only escaped this by accident: replace_with_v2() builds fresh Conv modules whose
-    # parameters default to requires_grad=True, which was enough to keep the graph connected.
+    # (replace_with_v2() can mask this, because the fresh Conv modules it builds default to
+    # requires_grad=True; with --skip-v2 nothing masks it.)
     for prm in model.parameters():
         prm.requires_grad_(True)
     assert_one2many_alive(model, where="prune start")
@@ -142,15 +139,14 @@ def main():
     # already had narrower than round_to can never satisfy alignment (the only multiple of
     # round_to at or below it is 0, which would delete the layer), so it must be exempt --
     # but a layer PRUNED to below the quantum must not be, and only the pre-prune widths can
-    # tell those apart.  Condition contributed by the hair-seg line, 2026-10-09; it is stricter
-    # than keying the exemption on the FINAL width, which cannot distinguish the two cases.
+    # tell those apart (the FINAL width cannot).
     root_widths = {n: m.out_channels for n, m in model.named_modules()
                    if isinstance(m, torch.nn.Conv2d)}
 
     # --force-quantum needs to tell a CLIFF-skipped group from a layer the threshold simply never
-    # touched, and those are indistinguishable in the pruned model (pitfall 20: step one only
-    # produces candidates).  The discriminator pitfall 20 prescribes is a round_to=1 re-prune, so
-    # take it here, on a pristine copy, BEFORE the real pruner mutates anything.
+    # touched, and those are indistinguishable in the pruned model alone.  A round_to=1
+    # re-prune of the same model tells them apart (see force_quantum's docstring), so take it
+    # here, on a pristine copy, BEFORE the real pruner mutates anything.
     wanted_widths: dict[str, int] = {}
     if args.force_quantum and args.ratio > 0:
         assert args.importance == "magnitude", (
@@ -232,16 +228,14 @@ def main():
         pruner.step()
         if args.importance == "taylor_bnfix":
             # ⚠️ This check MUST come after step(), not before: the counters are filled while
-            # step() scores each group.  I wrote it before step() first and it would have
-            # asserted 0/0 every time -- a "verification" that only ever fails is the same
-            # class of mistake as pitfall 24's conditions that only ever succeed.
+            # step() scores each group, so before step() it would always see 0/0.
             #
-            # Pitfall 27 is invisible to code review -- the comment says "# BN" and the branch
-            # sits exactly where it belongs.  The only detection that works is counting how
-            # often it runs, so BNFixedGroupTaylor scores every group both ways and counts the
-            # ones that changed.  Zero means the patch did nothing: either torch-pruning fixed
-            # the typo (patch is a no-op) or renamed the symbol (patch missed).  Either way we
-            # must NOT ship an unfixed arm under the name "bnfix".
+            # The torch-pruning BN bug is invisible to code review -- the comment says "# BN"
+            # and the branch sits exactly where it belongs.  The only detection that works is
+            # counting how often it runs, so BNFixedGroupTaylor scores every group both ways and
+            # counts the ones that changed.  Zero means the patch did nothing: either
+            # torch-pruning fixed the typo (patch is a no-op) or renamed the symbol (patch
+            # missed).  Either way, stop rather than write an unfixed checkpoint as "bnfix".
             imp = pruner.importance
             print(f"  taylor_bnfix: BN term changed {imp.n_changed}/{imp.n_groups} group scores")
             assert imp.n_changed > 0, (
@@ -254,7 +248,7 @@ def main():
         if args.force_quantum:
             # The tracing forward was removed before the Taylor pass; force_quantum needs its own
             # dependency graph, and building one against the real Detect.forward would trace the
-            # decode tail (view/cat/topk) and produce a wrong graph -- pitfall 4's other half.
+            # decode tail (view/cat/topk) and produce a wrong graph.
             install_tracing_forward(model)
             forced = force_quantum(model, example, args.round_to, root_widths,
                                    wanted_widths, ignored)
@@ -276,14 +270,9 @@ def main():
         f"ratio={args.ratio} but nothing was removed ({p0/1e6:.4f}M -> {p1/1e6:.4f}M). "
         "Pruning failed silently; do NOT spend a fine-tune budget on this checkpoint."
     )
-    # ⚠️ This used to print "speed-up {ratio}x" and that label was doing real damage: a MAC
-    # ratio is NOT a latency prediction, and on this accelerator it overstates badly.  Measured
-    # 2026-11-09 on a matched pair (rt=1, ratio 0.30, frozen, HardSwish, single output, only the
-    # importance differing): MACs +31.2% but Vela cycles only +4.7% -- the MAC ratio overstates
-    # the latency effect by 6.6x.  coco-seg measured 1.4x on the segmentation line, so the
-    # overstatement is not even a constant that could be divided out.
-    # The number is still useful; the WORD was the problem, because "speed-up" gets quoted as a
-    # latency claim.  Both lines estimated speed from MACs for months because of this label.
+    # ⚠️ A MAC ratio is NOT a latency prediction: on Ethos-U55, MACs and NPU cycles do not move
+    # in proportion, and not even by a constant factor.  So this line says "MAC ratio", never
+    # "speed-up".  For speed, compile with Vela and read its cycle count.
     print(f"out: {p1/1e6:.4f} M params (-{(1-p1/p0)*100:.1f}%)  "
           f"{m1/1e9:.4f} GMACs (-{(1-m1/m0)*100:.1f}%)  "
           f"MAC ratio {m0/m1:.2f}x (NOT a speed-up -- compile and read Vela cycles)")
@@ -299,14 +288,12 @@ def main():
     print(f"forward check: OK, output {tuple(y0.shape)}")
 
     widths = layer_widths(model)
-    # A conv NARROWER than round_to cannot satisfy alignment at all: the only multiple of
-    # round_to at or below its width is 0, which would delete the layer, so Torch-Pruning leaves
-    # it untouched at its original width (the group-skip rule, CLAUDE.md pitfall 20).  Exempting
-    # those is not a loosened check -- it is the only achievable one.
-    # Found 2026-10-09 with --round-to 16: this graph has model.2.m.0.cv1 at 8 channels, so
-    # "every width is a multiple of 16" is UNACHIEVABLE here and the old assertion made
-    # round_to=16 impossible to run at all.  Widths at or above round_to are still checked
-    # strictly, because for those an aligned non-zero width does exist.
+    # A conv originally NARROWER than round_to cannot satisfy alignment at all: the only
+    # multiple of round_to at or below its width is 0, which would delete the layer, so
+    # Torch-Pruning leaves it untouched at its original width.  Exempting those is not a
+    # loosened check -- it is the only achievable one (e.g. model.2.m.0.cv1 is 8 channels, so
+    # a strict check could never pass at --round-to 16).  Widths at or above round_to are still
+    # checked strictly, because for those an aligned non-zero width does exist.
     exempt = [(n, c) for n, i, c in widths
               if c % args.round_to and root_widths.get(n, 0) < args.round_to]
     bad = [(n, c) for n, i, c in widths

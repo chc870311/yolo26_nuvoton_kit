@@ -5,7 +5,7 @@ Drives ``PrunedDetectionTrainer`` directly rather than going through ``YOLO(...)
 the wrapper loads the checkpoint on construction and again after training, and silently
 merges the checkpoint's stored ``imgsz``/``data`` into your overrides.  With a pruned model
 every extra unpickle is another chance to fail, and a silently-substituted imgsz would
-invalidate the whole comparison.
+train at a resolution you did not ask for.
 
 Everything the trainer writes (``best.pt``, ``results.csv``, plots) lands in
 ``trainer.save_dir`` exactly as usual.  Checkpoints stay FP32 -- see
@@ -30,35 +30,20 @@ import yaml
 
 from yolo26_prune import PrunedDetectionTrainer, attach_distill_anneal
 
-# Corrected recipe.  The stock defaults restart a converged checkpoint at lr0=0.01 with a
+# Fine-tuning recipe.  The stock defaults restart a converged checkpoint at lr0=0.01 with a
 # 3-epoch warmup, which is a partial retrain, not a fine-tune -- that alone can land below
 # the starting point.  `scale` is lowered because RandomPerspective.box_candidates uses an
 # ABSOLUTE 2-pixel threshold: at imgsz=320 an object that was 8 px at 640 becomes 4 px, and
 # scale=0.5 can shrink it to 2 px, at which point the label is DELETED and that location is
 # trained as background.  Note close_mosaic does NOT turn scale off.
-# Chosen by the resolution pilot (5 runs x 10 epochs, all scored at imgsz=320):
-#   F_320_nomosaic  AP 0.2987 / AP_small 0.0888   <- best on every metric
-#   D_320_corrected AP 0.2976 / AP_small 0.0838
-#   B_640_corrected AP 0.2907 / AP_small 0.0751   (trained at 640)
-#   C_320_stock     AP 0.2718 / AP_small 0.0796   (stock recipe, -2.6 pts)
-#   A_640_stock     AP 0.2619 / AP_small 0.0683
-# Training AT the deployment resolution wins once the recipe is corrected, and mosaic is
-# net harmful at 320 -- four images packed into a 320 canvas shrink objects too far.
+# Train at the deployment resolution (320) with mosaic off: mosaic packs four images into
+# one 320 canvas, which shrinks objects further.
 RECIPE = {
     "optimizer": "SGD",       # pin it; 'auto' picks differently at different lr0
-    "lr0": 0.001,             # lr sweep at the real 100-epoch length: led at all 20 sampled
-                              # epochs vs 0.005/0.01/0.02, no crossings, so not seed noise
-    "lrf": 0.01,              # WAS 0.1 here while every campaign script passed --set lrf=0.01,
-                              # so the documented recipe and the one that ran disagreed by 10x
-                              # on the final LR.  0.01 is the value every A/B/TA/TB run and the
-                              # lr sweep actually used; it is now the single source of truth and
-                              # the scripts no longer override it.
-                              # NOTE: the resolution pilot (RESULTS.md sec 3) predates this and
-                              # ran at lrf=0.1.  Its comparisons are internally valid -- lrf was
-                              # constant across its five runs -- but its conclusions were never
-                              # re-verified under the recipe that shipped.
+    "lr0": 0.001,             # fine-tune LR (the stock 0.01 amounts to a retrain)
+    "lrf": 0.01,              # final LR = lr0 * lrf; this is the single source of truth
     "warmup_epochs": 0.0,
-    "mosaic": 0.0,            # pilot: F beat D on every metric at 320
+    "mosaic": 0.0,            # see the note above RECIPE
     "scale": 0.2,             # 0.5 lets box_candidates' absolute 2-px gate delete small labels
     "mixup": 0.0,
     "copy_paste": 0.0,
@@ -124,13 +109,12 @@ def main():
     for k in sorted(over):
         print(f"  {k:16} {over[k]}")
 
-    # args.seed does not reach the data order in ultralytics 8.4.121 (CLAUDE.md pitfall 15):
-    # data/build.py seeds its DataLoader generator with a hard-coded constant plus the module
-    # global RANK, and fine-tuning loads weights instead of initialising them, so seeds 0/1/2
-    # train bit-identically.  RANK is used only on that one line in that module (multi-GPU
+    # In ultralytics 8.4.121 `seed` does not reach the data order: data/build.py seeds its
+    # DataLoader generator with a hard-coded constant plus the module global RANK, and a
+    # fine-tune loads weights instead of initialising them, so different seeds would train
+    # bit-identically.  RANK is used only on that one line in that module (multi-GPU
     # decisions use build_dataloader's own `rank` argument), so offsetting it by the seed
-    # changes the shuffle order and the worker augmentation streams.  seed 0 is a no-op, so
-    # every earlier run is reproduced exactly.
+    # changes the shuffle order and the worker augmentation streams.  seed=0 is a no-op.
     import ultralytics.data.build as _build
     _build.RANK = _build.RANK + int(over.get("seed", 0) or 0)
 

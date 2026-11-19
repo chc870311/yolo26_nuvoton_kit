@@ -36,7 +36,7 @@ import yolo26_prune  # noqa: F401  -- registers C3k2_v2 etc. for unpickling
 
 ANNO = Path(os.environ.get("COCO_ANNO", "")) if os.environ.get("COCO_ANNO") else None
 # ⚠️ 必須由 --anno 或環境變數 COCO_ANNO 指定。以前這裡是一個寫死的絕對路徑,
-# 換一台機器就會安靜地找不到檔案,而評估會變成「對有預測的影像計分」(坑 14)。
+# 換一台機器就會安靜地找不到檔案,而評估會變成「對有預測的影像計分」。
 RUNS = Path(os.environ.get("YOLO26_RUNS", "runs/val")).resolve()  # absolute: else
                                                                # runs_dir gets prepended
 STAT_KEYS = ("AP_all", "AP_50", "AP_75", "AP_small", "AP_medium", "AP_large")
@@ -45,7 +45,7 @@ STAT_KEYS = ("AP_all", "AP_50", "AP_75", "AP_small", "AP_medium", "AP_large")
 def score_predictions(pred_json: Path, anno_json: Path | None = ANNO) -> dict[str, float]:
     # ⚠️ 大聲失敗,不要把 None 丟進 COCO() —— 那會變成一個看不懂的錯誤。
     # 而且分數錯掉是這支腳本最危險的失敗方式:評估只對「有預測的影像」計分,
-    # 所以指錯標註檔會安靜地報出一個子集的 AP(坑 14 的實例:0.1615 對真值 0.2400)。
+    # 所以指錯標註檔會安靜地報出一個子集的 AP,看起來合理但其實是錯的。
     assert anno_json is not None, (
         "沒有標註檔:請用 --anno 指定 COCO 格式的 json,或設環境變數 COCO_ANNO")
     assert Path(anno_json).is_file(), f"標註檔不存在:{anno_json}"
@@ -59,10 +59,8 @@ def score_predictions(pred_json: Path, anno_json: Path | None = ANNO) -> dict[st
 
     have = {int(d["image_id"]) for d in json.loads(pred_json.read_text())}
     # Scoring only the images that produced predictions is what makes a half-finished run
-    # look like a finished one.  On 2026-09-10 an eval hit CUDA OOM partway through; the
-    # exception was swallowed upstream, a truncated predictions.json was written, and this
-    # function happily reported AP over whatever subset survived -- 0.1615 where the real
-    # answer was 0.2400.  Nothing failed, the number was just wrong.
+    # look like a finished one: if an eval dies partway (e.g. CUDA OOM swallowed upstream),
+    # a truncated predictions.json still scores -- over a subset, much lower, with no error.
     # At conf=0.001 every val image yields detections, so full coverage is the norm; anything
     # less means the run did not finish.
     n_anno = len(anno.imgs)

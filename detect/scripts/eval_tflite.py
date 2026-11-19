@@ -99,31 +99,22 @@ def main():
                     help="⛔ NOT a deployment measurement.  Inject +-N LSB into the raw int8 "
                          "codes of the cls (or box) tensors BEFORE dequantisation, so the "
                          "perturbation flows through sigmoid, argmax, the confidence threshold "
-                         "and NMS.  Needed because measuring it on the FINAL prediction list "
-                         "cannot see the two paths that have a DISCRETE decision behind them: "
-                         "argmax changing the predicted class, and NMS's IoU suppression "
-                         "keeping the other box.  coco-seg pointed out that this is the "
-                         "load-bearing gap, not an edge case -- the mechanism I offered for why "
-                         "cls errors are cheap is precisely 'there is no hard threshold behind "
-                         "a cls error', and NMS is one.")
+                         "and NMS.  Perturbing the FINAL prediction list instead cannot see the "
+                         "two paths that have a DISCRETE decision behind them: argmax changing "
+                         "the predicted class, and NMS's IoU suppression keeping the other box.")
     ap.add_argument("--perturb-frac", type=float, default=66 / 1600,
-                    help="fraction of values perturbed; default is the board's measured 4.1%%")
+                    help="fraction of values perturbed (default 66/1600 = 4.1%%)")
     ap.add_argument("--perturb-hist", default="1x55,2x10,3x1",
-                    help="|delta| histogram as COUNTxN pairs; default is the board's measured "
-                         "55 ones, 10 twos, 1 three")
+                    help="|delta| histogram as DELTAxCOUNT pairs; the default means "
+                         "55 values off by 1, 10 off by 2, 1 off by 3")
     ap.add_argument("--perturb-seed", type=int, default=0)
     ap.add_argument("--float-ref", action="store_true",
                     help="⛔ NOT a deployment measurement.  Accepts a plain float32 tflite so "
                          "the FP32 reference can be scored through THIS SAME decode and NMS.  "
-                         "Why that is needed: the project's quantisation loss is "
-                         "(ultralytics .val on the .pt) minus (this script on the int8 tflite), "
-                         "so the two sides use DIFFERENT post-processing and the loss carries "
-                         "any difference between the two implementations on top of the "
-                         "quantisation effect.  coco-seg has the mirror-image problem -- they "
-                         "share one post-processing across both sides, so their gap is clean "
-                         "but blind to decoding bugs.  Ours is the opposite risk, and this flag "
-                         "is how to measure it.  Never use the number it produces as an FP32 "
-                         "result for the paper; use it only to size the pipeline offset.")
+                         "Why that is needed: (ultralytics .val on the .pt) minus (this script "
+                         "on the int8 tflite) mixes the quantisation loss with any difference "
+                         "between the two post-processing implementations; this flag measures "
+                         "that offset.  Never report the number it produces as an FP32 result.")
     args = ap.parse_args()
 
     import tensorflow as tf
@@ -158,20 +149,17 @@ def main():
     # Outputs come back in the interpreter's own order; identify them by the channel count
     # their MEANING implies, then order the three levels by anchor count.
     #
-    # ⚠️ The class selector used to be `shape[-1] != 4`, i.e. "box is 4 channels, everything
-    # else is class".  coco-seg pointed out why that is the worse of two nearly identical
-    # lines, and the distinction generalises: `== nc` fails LOUDLY when --nc is wrong, while
-    # `!= 4` SILENTLY absorbs any tensor that is not 4 channels.  Measured on their 10-output
-    # segmentation graph, `!= 4` put all three 32-channel mask-coefficient tensors into the
-    # class bucket -- six entries instead of three.  The assert below caught that, but only by
-    # luck: relax it and the mis-selection becomes silent.
+    # ⚠️ Select class tensors with `== nc`, not `!= 4` ("box is 4 channels, everything else is
+    # class"): `== nc` fails LOUDLY when --nc is wrong, while `!= 4` SILENTLY absorbs any
+    # tensor that is not 4 channels (on a segmentation graph it would take the 32-channel
+    # mask-coefficient tensors as class tensors).  Do not relax the assert below either.
     #
     # ⚠️⚠️ And DO NOT order these by `o["index"]`.  That field is the tensor's id inside the
-    # graph, not its position in the output signature, and the two disagree: that exact
-    # substitution is what put coco-seg's deploy manifests out of order (box_P4 carrying
-    # cls_P3's scale and zero point) and blocked their deployment on 2026-10-15.  Tensor
-    # identity must come from the output signature's own order or from the shape a meaning
-    # implies -- never from a graph id and never from a position in a sorted list.
+    # graph, not its position in the output signature, and the two disagree: ordering by it
+    # silently pairs a tensor with another tensor's scale and zero point (e.g. box_P4 carrying
+    # cls_P3's).  Tensor identity must come from the output signature's own order or from the
+    # shape a meaning implies -- never from a graph id and never from a position in a sorted
+    # list.
     nc = args.nc
     box_o = sorted([o for o in outs if o["shape"][-1] == 4], key=lambda o: -o["shape"][1])
     cls_o = sorted([o for o in outs if o["shape"][-1] == nc], key=lambda o: -o["shape"][1])
@@ -237,15 +225,8 @@ def main():
             elif args.perturb == "cls":
                 cq = _perturb(cq)
             elif args.perturb == "cls_winner":
-                # Perturb ONLY the winning class channel, which is functionally nc=1: the
-                # argmax reduction discards nothing.  This is the test that separates the two
-                # explanations for why cls perturbations are cheap.  "The argmax throws away
-                # 79/80 of the perturbations" predicts this is ~80x more expensive than
-                # --perturb cls at the same rate; "the cost is cheap because confidence acts
-                # only through a RANKING, which is robust to small jitter" predicts no
-                # difference at all.  (My own 100%-rate cls measurement already refutes the
-                # reduction story -- every anchor's winner is hit there and the cost is still
-                # zero -- so this is the confirmatory version at the measured rate.)
+                # Perturb ONLY the winning class channel of each anchor (functionally nc=1),
+                # so no perturbation is hidden by the argmax reduction.
                 best0 = ((cq.astype(np.float32) - cz) * cs).argmax(1)
                 rows = np.arange(cq.shape[0])
                 win = cq[rows, best0].copy()

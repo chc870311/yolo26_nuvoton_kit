@@ -37,19 +37,16 @@ def main():
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--out", default=None)
     # 14, not 13: ONNX only gained a single HardSwish operator at 14.  At 13 torch SILENTLY
-    # decomposes it into Add/Clip/Mul/Div -- exports fine, runs fine, but one fused NPU
-    # operator becomes four nodes and every reason to pick HardSwish disappears.  Every
-    # artefact in this project came through run_deploy_eval.sh, which passes 14 explicitly
-    # (verified: the shipped tflite holds 96 fused HARD_SWISH ops), so no result used 13 --
-    # but the default was a live trap for anyone calling this script by hand.
+    # decomposes it into Add/Clip/Mul/Div -- exports fine, runs fine, but one NPU operator
+    # becomes four nodes.  Do not pass --opset 13 for a HardSwish model.
     ap.add_argument("--opset", type=int, default=14)
     ap.add_argument("--no-simplify", action="store_true")
     ap.add_argument("--v2", action="store_true",
                     help="apply the split-free _v2 transform first (what a pruned model already has)")
     ap.add_argument("--single-output", action="store_true",
                     help="export the STOCK concatenated head (1, nc+4, anchors) instead of the "
-                         "6 separate raw outputs -- the control group for measuring what the "
-                         "separate-outputs design actually buys")
+                         "6 separate raw outputs -- for comparison only; the board firmware "
+                         "expects the 6 separate outputs")
     ap.add_argument("--no-tf-wrapper", action="store_true",
                     help="single-output only: skip ultralytics' grid-size box normalization")
     ap.add_argument("--keep-attn-split", action="store_true",
@@ -82,7 +79,7 @@ def main():
         # sigmoid'd class scores into one tensor.  end2end must be off or the head runs
         # topk/gather; format='tflite' additionally enables ultralytics' grid-size
         # normalization of the box branch (issue #7371), which is their own mitigation for
-        # the shared-scale problem -- so this really is the best single-output baseline.
+        # the shared-scale problem.
         det._end2end = False
         det.export = True
         det.format = "tflite"
@@ -94,8 +91,8 @@ def main():
             #     norm = self.strides / (self.stride[0] * grid_size)
             #     dbox = decode_bboxes(dfl(boxes) * norm, anchors * norm[:, :2])
             # Without it the tensor carries PIXEL coordinates (0..~430) next to
-            # probabilities (0..1); with it both land in ~[0,1].  Skipping this makes the
-            # single-output control a strawman.
+            # probabilities (0..1); with it both land in ~[0,1], as in ultralytics' own
+            # TFLite export.
             from ultralytics.utils.export.tensorflow import tf_wrapper
             tf_wrapper(model)
             print("applied tf_wrapper (grid-size box normalization) -- the real TFLite path")
@@ -181,13 +178,10 @@ def main():
             a = a.detach().numpy()
             errs.append(float(np.abs(a - b).max() / max(np.abs(a).max(), 1e-9)))
         print(f"max relative |torch - onnx| per output: {['%.2e' % e for e in errs]}")
-        # 1e-3, not 1e-4.  Across 30 exports the observed spread was 2e-5 to 1e-4 -- ordinary
-        # FP32 reassociation noise, since ONNX is free to reorder the accumulations inside a
-        # conv.  TB4 landed at 1.05e-4 on one of its six outputs and failed a 1e-4 gate by 5%,
-        # which says nothing about correctness; the other five outputs were at 2e-5.  A real
-        # divergence (a wrong op, a broken _v2 transform, a mis-transposed weight) shows up
-        # orders of magnitude above this, not 5% over.  1e-3 still catches those while leaving
-        # room for the noise floor.
+        # 1e-3, not 1e-4: ordinary FP32 reassociation noise (ONNX is free to reorder the
+        # accumulations inside a conv) reaches about 1e-4.  A real divergence (a wrong op, a
+        # broken _v2 transform, a mis-transposed weight) shows up orders of magnitude above
+        # that, so 1e-3 still catches it while leaving room for the noise floor.
         assert max(errs) < 1e-3, (
             f"ONNX output diverges from PyTorch: {['%.2e' % e for e in errs]}"
         )
