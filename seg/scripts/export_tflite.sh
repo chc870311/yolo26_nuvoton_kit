@@ -1,7 +1,7 @@
 #!/bin/bash
 # ONNX -> full-INT8 TFLite -> Vela .tflite for Ethos-U55-256 on Nuvoton M55M1.
 #
-# Three envs, cannot be merged (see CLAUDE.md):
+# Three envs, cannot be merged:
 #   yolo26_prune  torch / ultralytics / torch-pruning     numpy 2.x
 #   yolo26_export tensorflow 2.17 + tf_keras + onnx2tf    numpy <2, flatbuffers >=24
 #   yolo26_vela   ethos-u-vela 3.10.0                     pins flatbuffers ==23.5.26

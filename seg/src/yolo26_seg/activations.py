@@ -26,11 +26,9 @@ __all__ = ["swap_silu_to_relu6", "swap_silu_to", "count_activations"]
 #   not a single op at all:
 #       SiLU -> LOGISTIC then MUL, i.e. two passes plus an extra full-size intermediate
 #
-# So the 1.92x we measured going SiLU -> ReLU6 on the dense model is NOT "sigmoid is
-# expensive" -- LOGISTIC is in the free list.  It is "SiLU is two ops instead of one".
-# That reframes the question: the cheapest activation is not the simplest function, it is
-# any function expressible as ONE op.  HARD_SWISH is the interesting case -- it approximates
-# swish/SiLU closely and is a single NPU op.
+# So SiLU's cost is not "sigmoid is expensive" -- LOGISTIC is in the fused list -- it is that
+# SiLU is two ops instead of one.  The cheapest activation is any function expressible as ONE
+# op.  HARD_SWISH approximates swish/SiLU closely and is a single NPU op.
 _SWAPPABLE = {
     "relu6": nn.ReLU6,          # fused, free, but far from SiLU in shape
     "relu": nn.ReLU,            # fused, free

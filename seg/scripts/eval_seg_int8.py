@@ -1,33 +1,12 @@
 #!/usr/bin/env python
 """Score a segmentation model in INT8, the way the board will run it.
 
-WHY THIS FILE EXISTS.  Every other number in this pipeline comes from FP32 PyTorch, which
-cannot answer the question the INT8 deployment poses.  The developers measured a batch of
-iteratively-pruned models whose FP32 scores ALL cleared the deployment threshold and whose
-INT8 scores ALL failed it -- so "it scored well in training" is not evidence that the model
-you are about to flash works.  Run this before you believe any accuracy number.
+FP32 scores from training do not tell you how the INT8 model will score on the board.  Run
+this before you trust an accuracy number for the model you are about to flash.
 
 Pure numpy + cv2.  No torch, no ultralytics.  That is deliberate: **this file is the
 reference implementation of the Cortex-M55 POST-PROCESSOR.**  Whatever your C code does, it
 has to reproduce these steps:
-
-⚠️ **Post-processor, not the whole input pipeline** -- the scope is deliberately narrow and
-worth stating, because the file is easy to over-trust.  What happens BEFORE the model is only
-approximated here: your board's camera hands over a colour depth and a framing that a folder
-of val images does not have.  Two known gaps, one measured and one not:
-  - **colour depth**: the sensor path is RGB565, not 8 bits per channel.  Measured across
-    seven of the developers' single-class checkpoints: the typical image loses **-0.0008
-    mask IoU** (5%-trimmed, pooled +-0.0001 -- one constant fits all seven), and the whole
-    set including the tail loses **-0.0016**, because a handful of individual frames fall
-    apart entirely.  **Judge it with a trimmed mean, not the raw mean**: per checkpoint the
-    raw mean swings +0.0002 to -0.0033 and reads as zero twice, and that swing is its own
-    sampling noise rather than a cost that varies.  `--rgb565` reproduces it; see
-    `rgb565_roundtrip` for which error bar settles it and why the mean misleads here.
-  - **framing**: the developers' board scales by 1.0 (a 320x240 frame is padded, never
-    resized) while these val images are resized to `--imgsz`.  So the letterbox path here
-    and the board's are not the same operation, and the padding's effect has NOT been
-    measured on either line.  If your camera's aspect ratio differs from your training
-    images', that gap is yours to measure.
 
   1. letterbox to imgsz, RGB, /255, quantize with the input tensor's own (scale, zp)
   2. dequantize each output with ITS OWN (scale, zp)   <- why the export keeps them separate
@@ -36,6 +15,18 @@ of val images does not have.  Two known gaps, one measured and one not:
   5. FOR SURVIVORS ONLY: mask = sigmoid(coef @ proto), upsample, crop to box, threshold 0.5
      -- only-survivors is why `proto @ coef` is kept out of the NPU graph: on the board it
      runs for a handful of boxes, not for all 2100 anchors.
+
+⚠️ **Post-processor, not the whole input pipeline.**  What happens BEFORE the model is only
+approximated here, because the board's camera delivers a colour depth and a framing that a
+folder of val images does not have:
+  - **colour depth**: the camera path is RGB565, not 8 bits per channel.  `--rgb565`
+    quantises each image to RGB565 and back before scoring, to mimic that path; it is OFF by
+    default.  What it gives you is a measurement on synthetic input, not a diagnosis of any
+    on-board behaviour.
+  - **framing**: the board pads a 320x240 camera frame (scale 1.0, never resized), while val
+    images here are resized to `--imgsz`, so the two letterbox paths are not the same
+    operation.  That difference is not measured here; if your camera's aspect ratio differs
+    from your training images', measure it yourself.
 
 THE SAME POST-PROCESSOR SCORES BOTH SIDES.  Point it at the FP32 ONNX and at the INT8
 TFLite; the difference is then the cost of quantization and nothing else.  ⚠️ The corollary
@@ -46,13 +37,13 @@ METRIC.  Mean per-class semantic mask IoU: for each class, the union of predicte
 that class against the union of ground-truth pixels of that class, averaged over the classes
 present in that image, then averaged over images.
 
-⚠️ WHY PER-CLASS AND NOT ONE UNION OVER EVERYTHING.  The developers' own single-class version
-unioned every prediction regardless of class, which is correct when there is exactly one
-class and silently wrong above that: a model that segments every object perfectly but labels
-them all wrongly scores a PERFECT union IoU.  Nothing asserts, because the shapes are all
-valid -- you just get a plausible number that cannot see class confusion, which is the main
-thing INT8 quantization damages (it is the cls head that loses resolution first).  At nc=1
-the per-class form reduces to exactly the same number, so results stay comparable.
+⚠️ WHY PER-CLASS AND NOT ONE UNION OVER EVERYTHING.  A single union of every prediction
+regardless of class is correct when there is exactly one class and silently wrong above
+that: a model that segments every object perfectly but labels them all wrongly scores a
+PERFECT union IoU.  Nothing asserts, because the shapes are all valid -- you just get a
+plausible number that cannot see class confusion, which INT8 quantization is prone to cause
+(the cls head loses resolution).  At nc=1 the per-class form reduces to exactly the
+single-class union IoU.
 
 ⚠️ THIS IS A SEMANTIC METRIC, NOT mask mAP.  It measures boundary quality and class identity,
 not instance separation: two adjacent objects of one class merged into one blob score 1.0.
@@ -107,104 +98,16 @@ def letterbox(im, new=320, color=114):
 
 
 def rgb565_roundtrip(im: np.ndarray) -> np.ndarray:
-    """Quantize to RGB565 and expand back, the way a camera path on this board does.
+    """Quantize a BGR uint8 image to RGB565 and expand it back, to mimic the camera path.
 
-    WHY IT MATTERS.  A val folder is 8 bits per channel; the sensor path is RGB565, and the
-    firmware expands it back by bit replication.  That 5/6-bit quantization has zero coverage
-    in any val set.  In a controlled synthetic test the developers put the same featureless
-    dark texture through the single-class model twice: **with** the RGB565 round-trip it drew
-    a 0.825-confidence full-frame detection, **without** it, 0.011.
-    ⚠️ That pair is a measurement on synthetic input and nothing more.  A similar full-frame
-    detection was once seen on a board, but that was never traced -- the camera was lying
-    face-down on a desk at the time, which is a degenerate scene in its own right -- and the
-    investigation was closed as out of scope.  **Do not read the synthetic result as a
-    diagnosis of any particular field failure**; read it as "this colour path can make
-    featureless frames behave unlike anything in your val set".
+    Used by `--rgb565` (off by default).  A val folder is 8 bits per channel; the camera path
+    is RGB565 and the firmware expands it back to 8 bits by bit replication (31 -> 255), not a
+    plain left shift (31 -> 248), so that is what this does.  The result is a measurement on
+    synthetic input, not a diagnosis of any on-board behaviour.
 
-    🔴 IT IS TWO THINGS AT ONCE, AND THEY NEED TWO DIFFERENT NUMBERS.  Across seven of the
-    developers' checkpoints on the full 972-image val set:
-
-        typical image (5%-trimmed mean, pooled):  -0.0008  +- 0.0001
-        whole set including the tail (raw mean):  -0.0016   (per checkpoint: +0.0002..-0.0033)
-
-    **Both are real and they answer different questions.** The first is what a normal frame
-    loses; the second is what your averaged score loses, and the gap between them *is* the
-    tail -- a handful of frames collapsing is lost accuracy, not an artefact to trim away.
-    Quote -0.0008 as "the cost" and you understate the aggregate drop by half.
-
-    ⚠️ But the per-checkpoint SPREAD of the raw mean is not real.  It looks like the cost
-    varies by model -- it swings +0.0002 to -0.0033 and reads as *zero* on two checkpoints --
-    and the developers believed that for two revisions.  A heterogeneity test says otherwise:
-    the scatter across the seven is what pure sampling noise would produce (Q = 6.1, df 6,
-    critical 12.59), and one constant fits all seven.  The two "zeros" are a large positive
-    tail cancelling the negative one, not an absence of cost.
-
-    What one pair looks like per image (ratio 0.35, computed independently by both
-    developers and agreeing to the digit): raw mean -0.00252 (SE 0.00102, t -2.5), trimmed
-    -0.00089 (bootstrap SE 0.00027, **t -3.3**), median -0.00025.  517 images worse against
-    **453 better**; the 10 worst carry **85%** of the net difference; only 6 of 972 move by
-    more than 0.10, and 2 of those improve.
-
-    **So the typical image loses a little, and a handful of frames fall apart.** It is the
-    second half that should worry you, and it is the half an averaged score cannot show.
-
-    ⚠️ HOW TO READ IT.  Run with `--out` twice (once with `--rgb565`) and difference the
-    `per_image` maps.  Then, in this order and BEFORE you look at the mean:
-
-        median and 5%-trimmed mean   -- the centre, immune to the tail
-        sign test (how many images got worse vs better)
-        only then the mean, knowing a handful of frames may own it
-
-    On the developers' seven checkpoints the **5%-trimmed mean won on every axis**: 7/7 in
-    the same direction, 6/7 significant on a single checkpoint, pooled |t| 7.4 -- against
-    5/7, 3/7 and 3.9 for the raw mean.  (Sign test came second; the median is consistent but
-    weak.)  The reason is the tail: on one checkpoint the trimmed mean's bootstrap SE is
-    0.00027 against the raw mean's 0.00102, **3.8x tighter on the same 972 images**.
-    ⭐ So one checkpoint is enough IF you use the right statistic -- what is scarce here is
-    not data, it is the estimator.  Print all three up front rather than reaching for them
-    once you suspect a tail: whether there is a tail is precisely what you do not know yet.
-
-    ⚠️ THEN GO LOOK AT THE WORST FRAMES -- two shortcuts that do not work:
-      - **You cannot screen by brightness.**  Damaged frames do skew darker (consistent
-        across all seven checkpoints), but the global correlation is ~0: the association
-        exists only in the tail.  Brightness finds some and misses most.
-      - **You cannot reuse a high-risk frame list after retraining.**  Which frames are
-        fragile is model-specific: across seven checkpoints the ten worst frames overlapped
-        by 0.8 on average (chance would be 0.1 -- above chance, but still mostly disjoint).
-        Audit again after every retrain.
-    And test the empty, dark, featureless scenes your camera will actually see: they carry
-    no ground truth, appear in no accuracy metric, and are exactly where this bites.
-    **Why it is a flag and not the default**: a shift this small, reported through a mean
-    this unstable, would move every published number for a reason the number cannot express.
-
-    ⚠️ JUDGE SIGNIFICANCE WITH THE PAIRED ERROR (~0.001), NOT THE +-0.002 RETRAINING BAND.
-    That band is the spread of scores when a model is RETRAINED with a different data order.
-    Here nothing is retrained -- same weights, same images, only the input colour depth
-    differs -- so that variance is absent by construction, and using it is roughly 2x too
-    lenient.  Both developers judged this effect against the wrong band first; the two
-    denominators disagree about whether the effect exists.
-
-    ⚠️ MEASURE IT ON THE WHOLE VAL SET.  The same model on the first 120 images gives
-    -0.0049, about twice the full-set figure, and its clean score is 0.009 off the full-set
-    one.  With a handful of images carrying the result, a convenient subset is not a safe
-    one: what you are measuring is smaller than the variation between subsets.
-
-    BIT REPLICATION, NOT `<<3`, AND THAT IS MEASURED.  Both expansions were described to the
-    developers second-hand; the board's own int8 tensors decided between them.  Each
-    expansion can only produce a fixed set of values -- 32 levels for R/B, 64 for G -- so the
-    data is decisive: bit replication (31 -> 255) accounted for 100.0000% of content pixels
-    on all three channels of three frames, while a plain left shift (31 -> 248) accounted for
-    24-26% of R and B.
-    ⚠️ Note what idempotency would NOT have shown, since it is the obvious thing to reach
-    for: it proves the transform is stable, not that it is the firmware's -- `<<3` is
-    idempotent too.  **A self-consistent formula and the right formula look identical; what
-    separates them is the set of values each one can reach.**
-
-    THE SAME CHECK PINS THE ORDER, which is easy to get backwards.  The letterbox padding is
-    114, and 114 is not reachable by either expansion -- so the firmware converts at capture
-    and pads afterwards.  Hence this runs on the SOURCE image, before letterbox.  Applying it
-    after a resize measures something softer than the board sees, because interpolation
-    smooths away the very quantization steps that cause the problem.
+    Apply it to the SOURCE image, before letterbox: the firmware converts at capture and pads
+    afterwards (the 114 padding value is not reachable by the expansion), and after a resize
+    interpolation would smooth away the quantization steps.
     """
     a = im.astype(np.int32)
     b5, g6, r5 = a[..., 0] >> 3, a[..., 1] >> 2, a[..., 2] >> 3   # cv2 order is BGR
@@ -390,11 +293,8 @@ def main():
     ap.add_argument("--nc", type=int, required=True, help="class count of YOUR dataset")
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--rgb565", action="store_true",
-                    help="quantize to RGB565 and expand back before scoring, as a sensor "
-                         "path does. OFF by default so your numbers stay comparable with the "
-                         "developers' published ones; the measured cost is under the noise "
-                         "band (see rgb565_roundtrip). Turn it on when you care about false "
-                         "positives on empty or dark frames.")
+                    help="quantize the input to RGB565 and expand back before scoring, to "
+                         "mimic the camera path (see rgb565_roundtrip). Off by default.")
     ap.add_argument("--nm", type=int, default=32, help="mask coefficient count")
     ap.add_argument("--reg-max", type=int, default=1,
                     help="1 for YOLO26 (DFL is Identity); 16 for a YOLOv8-style head")
@@ -422,9 +322,8 @@ def main():
         if im0 is None:
             continue
         if a.rgb565:
-            # At capture, BEFORE any resize: the 114 letterbox padding is unreachable by the
-            # sensor's expansion, which is how we know the firmware converts first and pads
-            # second.  After a resize, interpolation would smooth the quantization steps away.
+            # At capture, BEFORE any resize: the firmware converts first and pads second, and
+            # after a resize interpolation would smooth the quantization steps away.
             im0 = rgb565_roundtrip(im0)
         im, _, _ = letterbox(im0, a.imgsz)
         x01 = cv2.cvtColor(im, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0

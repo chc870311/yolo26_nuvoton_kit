@@ -1,13 +1,8 @@
 """Refuse to start a long run when the disk is nearly full.
 
-This machine has a standing problem with Linux logs filling the root filesystem, and it
-has already cost one run: seg320_silu died at epoch 154 of 300 with no error message in
-its log, and left ``weights/last.pt`` as a 0-byte file -- the disk ran out mid-write.  The
-run took the whole baseline chain down with it (``set -e``), so the two runs queued behind
-it never started either.
-
-Failing at the start costs seconds.  Failing at epoch 154 costs hours, and worse, the
-truncated last.pt means the run cannot even be resumed.
+A training run that fills the disk dies mid-run with no error message in its log and can
+leave ``weights/last.pt`` as a 0-byte file, so it cannot even be resumed.  Failing at the
+start costs seconds; failing hours into a run loses the run.
 """
 
 from __future__ import annotations
@@ -28,8 +23,7 @@ def require_free_disk(path: str = ".", need_gib: float = 20.0) -> float:
     """
     # Walk up to the nearest directory that exists.  The path handed in is usually an
     # ultralytics `project` dir that ultralytics itself has not created yet, and statvfs on
-    # a missing path raises -- which turned this guard against a silent failure into a loud
-    # one of its own.
+    # a missing path raises.
     p = Path(path).resolve()
     while not p.exists() and p != p.parent:
         p = p.parent

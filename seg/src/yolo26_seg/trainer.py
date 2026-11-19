@@ -1,7 +1,7 @@
 """Trainers that hand ultralytics a model it did not build itself.
 
-Copied from the detection project (yolo26_prune/src/yolo26_prune/trainer.py); the base
-class is now SegmentationTrainer via Fp32Trainer, and ActSwapTrainer is new.
+Copied from detect/src/yolo26_prune/trainer.py; the base class is now SegmentationTrainer
+via Fp32Trainer, and ActSwapTrainer is new.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ class PrunedSegmentationTrainer(Fp32Trainer):
 
     so ``get_model`` is the one hook both code paths funnel through.
 
-    Drive it directly (``PrunedDetectionTrainer(overrides=...).train()``) rather than
+    Drive it directly (``PrunedSegmentationTrainer(overrides=...).train()``) rather than
     through ``YOLO(...).train(trainer=...)``: the YOLO wrapper loads the checkpoint on
     construction and again after training, and merges the checkpoint's stored imgsz/data
     into your overrides by rules that are easy to get wrong.
@@ -45,8 +45,8 @@ class PrunedSegmentationTrainer(Fp32Trainer):
 class ActSwapTrainer(Fp32Trainer):
     """Fp32Trainer that swaps the activation AFTER ultralytics rebuilds the model.
 
-    Swapping on the YOLO object before calling ``.train()`` does nothing.  The single-class
-    dataset is nc=1 while the COCO checkpoint is nc=80, so ``Model.train()`` runs::
+    Swapping on the YOLO object before calling ``.train()`` does nothing.  With, e.g., a
+    single-class dataset (nc=1) and the COCO checkpoint (nc=80), ``Model.train()`` runs::
 
         self.trainer.model = self.trainer.get_model(weights=self.model, cfg=self.model.yaml)
 

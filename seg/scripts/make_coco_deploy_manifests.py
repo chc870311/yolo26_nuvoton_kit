@@ -1,30 +1,16 @@
 #!/usr/bin/env python
-"""Regenerate the COCO-seg deploy manifests' output tables, correctly this time.
+"""Regenerate the ``outputs`` table of each ``cocoseg*`` deploy manifest from its pre-Vela TFLite.
 
-THE BUG THIS FIXES (ground team caught it, 2026-10-15, before anything reached a board).  The
-inline script that first wrote these manifests did:
+idx is the tensor's POSITION in the TFLite output signature.  get_output_details() already
+returns outputs in signature order, so it is enumerated as-is.  Do NOT sort it: o["index"] is
+the tensor's id INSIDE THE GRAPH, not its signature position, and sorting by it (or by anything)
+pairs idx/meaning with the wrong tensors while every name, shape and scale still looks right.
+A board hardcoding such a table would dequantise box_P4 with cls_P3's scale and produce wrong
+boxes with no error.
 
-    outs = sorted(it.get_output_details(), key=lambda o: o["index"])
-
-o["index"] is the tensor's id INSIDE THE GRAPH, not its position in the output signature.  On
-this model the ids happen to group by anchor count, so the list came out ordered 1600,1600,1600
-/ 400,400,400 / 100,100,100 while idx and meaning were assigned by LIST POSITION.  Every entry's
-name, shape, scale and zero_point was individually right; the pairing of idx+meaning to tensor
-was wrong.  A board hardcoding that table would dequantise box_P4 with cls_P3's scale and produce
-wrong boxes with no error -- exactly the failure HANDOFF.md warns about.
-
-THE FIX IS NOT "SORT THE LIST CORRECTLY".  It is that idx must never be derived from a list
-position: get_output_details() already returns the outputs in signature order, so enumerate it
-and do not reorder.  Sorting by anything is what reintroduces this, and the next sort key someone
-picks will fail just as silently.
-
-AND IT SELF-CHECKS, because the fix above is still just code being right once.  Every entry is
-verified against the shape its meaning implies -- box ends in 4, cls ends in nc, coef ends in nm,
-proto is 4-D -- so a future reordering fails loudly here instead of on the board.
-
-make_deploy_pack.py, which generates the HAIR manifests, never had this bug: it takes
-list(get_output_details()) unsorted and says so in a comment.  The single-class manifests are correct and
-are not touched.
+Every entry is also verified against the shape its meaning implies -- box ends in 4, cls ends in
+nc, coef ends in nm, proto is 4-D -- so a reordering fails loudly here instead of on the board.
+Model bytes are never touched; the md5 map is checked unchanged.
 """
 import argparse
 import hashlib

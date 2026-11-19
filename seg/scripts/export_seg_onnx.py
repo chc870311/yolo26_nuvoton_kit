@@ -3,7 +3,7 @@
 
 Runs in the training env (yolo26_prune).
 
-Built from the detection project's scripts/export_onnx.py.  Everything about WHY we do not
+Built from detect/scripts/export_onnx.py.  Everything about WHY we do not
 use ultralytics' ``Exporter``, why one2one has to be deleted, and why the qkv split has to
 go, carries over unchanged.  What is new is the segmentation head.
 
@@ -15,9 +15,7 @@ Cut point -- this is the contract the M55 postprocessor must match:
     outputs[9]     proto         (1, H/4, W/4, nm)    NHWC
 
 For YOLO26 ``reg_max == 1``, so the box tensor is 4 channels of direct regression and
-there is NO 16-bin DFL softmax for the M55 to undo -- unlike YOLOv8-seg, which is what the
-customer's own checkpoint is.  This is one of the reasons the detection project's
-postprocessor ports to this model and would not have ported to theirs.
+there is NO 16-bin DFL softmax for the M55 to undo -- unlike YOLOv8-seg (reg_max=16).
 
 ``mask = sigmoid(coef @ proto)`` is deliberately NOT in the graph.  It multiplies two
 tensors that are both computed at runtime; the Ethos-U55 MAC array only convolves against
@@ -55,9 +53,9 @@ def _separate_seg_forward(self, x):
     """Raw 10-output head: no decode, no sigmoid, no proto@coeff, no semseg.
 
     With CONCAT_LEVELS the three levels of each branch are concatenated along the anchor axis,
-    giving FOUR outputs instead of ten.  That is an experiment, not a deployment shape: the whole
-    point of ten is that every output then carries its OWN quantisation scale, and concatenating
-    forces one shared scale per branch.  See RESULTS.md 5.20.
+    giving FOUR outputs instead of ten.  That is not a deployment shape: the whole point of ten
+    is that every output then carries its OWN quantisation scale, and concatenating forces one
+    shared scale per branch.
     """
     def bhwc(t):  # BCHW -> (B, H*W, C), matching OpenNuvoton's on-device tensor layout
         return t.permute(0, 2, 3, 1).reshape(t.shape[0], -1, t.shape[1])
@@ -90,7 +88,7 @@ def main():
                     help="apply the split-free _v2 transform first (a pruned model already has it)")
     ap.add_argument("--no-simplify", action="store_true")
     ap.add_argument("--concat-levels", action="store_true",
-                    help="EXPERIMENT (RESULTS.md 5.20), not for deployment: concatenate the three "
+                    help="EXPERIMENTAL, not for deployment: concatenate the three "
                          "levels inside each branch -> 4 outputs instead of 10, which forces one "
                          "shared quantisation scale per branch instead of one per level.")
     args = ap.parse_args()

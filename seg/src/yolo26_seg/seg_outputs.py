@@ -1,12 +1,12 @@
 """Identify a segmentation model's output tensors by SIGNATURE POSITION, never by shape.
 
-WHY THIS FILE EXISTS.  Two earlier attempts in this project got it wrong in two different ways,
-and both failures are silent on the model they were written for:
+WHY THIS FILE EXISTS.  Two tempting approaches get it wrong in two different ways, and both
+fail silently:
 
   1. Sorting by the in-graph tensor id.  ``get_output_details()`` entries carry an ``index``
      field; it is the tensor's id inside the graph, NOT its position in the output signature.
-     Sorting by it produced a manifest whose names, shapes and quantisation parameters were each
-     individually right while the PAIRING of meaning to tensor was wrong.  A board hardcoding
+     Sorting by it produces a manifest whose names, shapes and quantisation parameters are each
+     individually right while the PAIRING of meaning to tensor is wrong.  A board hardcoding
      that table would dequantise box_P4 with cls_P3's scale and emit wrong boxes with no error.
 
   2. Grouping by shape.  Pick the tensor whose last dimension is ``nm`` as the coefficients, the

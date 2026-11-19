@@ -1,17 +1,12 @@
 #!/usr/bin/env python
-"""Train yolo26n-seg on the the dataset.
+"""Train yolo26n-seg on your dataset.
 
-Runs in the training env (yolo26_prune), on THIS PROJECT'S GPUs ONLY -- the two RTX 2080 Ti
-(user's allocation, 2026-09-12), addressed by UUID (see CLAUDE.md).  Run standalone it pins
-the first of them itself; a caller that sets CUDA_VISIBLE_DEVICES wins, which is how the
-queue scripts put one job on each card.  Both RTX 3090 Ti belong to the detection project.
+Runs in the training env (yolo26_prune).  Starts from COCO-pretrained yolo26n-seg.pt.
 
-Starts from COCO-pretrained yolo26n-seg.pt.  Note this is a DIFFERENT architecture from
-the checkpoint the customer supplied (theirs is yolov8n-seg): YOLO26 brings reg_max=1,
-C3k2/C2PSA blocks and an end2end NMS-free head, which is what makes the detection
-project's whole pruning and export toolchain reusable here.  So `seg192` is not a
-like-for-like replication of the customer's run -- it is "our architecture at their
-resolution", and the comparison against their checkpoint has two variables in it.
+⚠️ GPU selection: if CUDA_VISIBLE_DEVICES is not set, this script falls back to a hard-coded
+device UUID from the development machine (GPU_UUID below), which will not exist on yours.
+Set CUDA_VISIBLE_DEVICES yourself before running, e.g. ``CUDA_VISIBLE_DEVICES=0 python
+scripts/train.py ...``.  Exactly one GPU must be visible.
 """
 
 from __future__ import annotations
@@ -21,10 +16,10 @@ import os
 import sys
 from pathlib import Path
 
-# Pin the GPU before torch initializes CUDA.  Index would be wrong: a fourth card sits on
-# the PCI bus ahead of ours but is invisible to the driver, and any driver reload can
-# renumber the rest.  The UUID cannot move.
-GPU_UUID = "GPU-d3c7f820-a559-ae42-c49c-d25d794f2e2e"        # RTX 2080 Ti, PCI 21:00.0 (seg's first card)
+# CUDA_VISIBLE_DEVICES must be set before torch initializes CUDA.  A value you set wins;
+# otherwise this falls back to the development machine's GPU UUID, which will not match
+# yours -- set CUDA_VISIBLE_DEVICES (e.g. =0) before running.
+GPU_UUID = "GPU-d3c7f820-a559-ae42-c49c-d25d794f2e2e"        # development machine's GPU
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", GPU_UUID)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -77,11 +72,10 @@ def main():
     model = YOLO(args.model)
 
     # The activation swap has to happen inside get_model -- see ActSwapTrainer's docstring.
-    # Doing it here would be silently discarded when ultralytics rebuilds the head for nc=1.
+    # Doing it here would be silently discarded when ultralytics rebuilds the model.
     ActSwapTrainer.act = args.act
 
-    # ONE recipe, shared with finetune.py; lr0 is the only intentional difference.
-    # See yolo26_seg/recipe.py for why, and for what in it is inherited rather than measured.
+    # ONE recipe, shared with finetune.py.  See yolo26_seg/recipe.py.
     overrides = dict(
         **recipe_for("baseline"),
         data=args.data,
@@ -99,10 +93,9 @@ def main():
     if args.seed != 0:
         overrides["seed"] = args.seed
 
-    # yaml.safe_load, not eval() on a digit test: the old version left `cos_lr=True` as the
-    # STRING "True", which is truthy but is not the boolean ultralytics writes to args.yaml,
-    # so an override could silently not be the thing you asked for.  Same parser finetune.py
-    # uses for --set, so the two behave alike.
+    # yaml.safe_load, so `cos_lr=True` becomes the boolean True rather than the truthy
+    # STRING "True" (which ultralytics would not treat as the same value).  Same parser
+    # finetune.py uses for --set, so the two behave alike.
     for kv in args.extra:
         k, _, v = kv.partition("=")
         try:
@@ -118,9 +111,8 @@ def main():
     # checkpoint on disk in FP32 (ultralytics halves in save_model AND strip_optimizer).
     results = model.train(trainer=ActSwapTrainer, **overrides)
 
-    # Report the two numbers this project actually cares about.  Mask mAP is the one that
-    # matters: the single-class set we measured on is a large region (32% of frame), so box mAP will look easy and flat
-    # while the boundary quality -- which is what the customer sees -- lives in the mask.
+    # Box and mask mAP.  For segmentation watch the mask numbers: on large objects box mAP
+    # looks easy and flat, while boundary quality only shows up in the mask.
     rd = getattr(results, "results_dict", {})
     print("\n== final ==")
     for k in ("metrics/mAP50(B)", "metrics/mAP50-95(B)", "metrics/mAP50(M)", "metrics/mAP50-95(M)"):

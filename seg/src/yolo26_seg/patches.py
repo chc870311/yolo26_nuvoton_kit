@@ -1,7 +1,7 @@
-"""Monkey-patches and guards needed to prune / fine-tune / export YOLOv8-seg safely.
+"""Monkey-patches and guards needed to prune / fine-tune / export YOLO26-seg safely.
 
-Copied from the detection project (yolo26_prune/src/yolo26_prune/patches.py) and changed
-in three places for segmentation:
+Copied from detect/src/yolo26_prune/patches.py and changed in three places for
+segmentation:
 
   * ``Fp32Trainer`` derives from ``SegmentationTrainer``, not ``DetectionTrainer``
   * ``_forward_for_tracing`` also emits the mask-coefficient branch (``cv4``) and the

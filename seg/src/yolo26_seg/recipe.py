@@ -1,40 +1,19 @@
-"""ONE training recipe -- the baseline and every fine-tune use the identical dict.
+"""ONE training recipe -- the baseline (train.py) and every fine-tune (finetune.py) use the
+identical dict.
 
-Why one dict and not two: the baseline and the pruned points get subtracted from each
-other, so any setting that differs between them shows up in the difference as if it were an
-effect of pruning.  That already happened here once -- the baseline ran on ultralytics'
-defaults (mosaic=1.0, scale=0.5) while every fine-tune ran with mosaic off, which put the
-two on different input distributions and made "baseline minus pruned" partly a measure of
-the augmentation change.
+Why one dict and not two: a pruned model is compared against the baseline it was pruned from,
+so any setting that differs between them shows up in that comparison as if it were an effect
+of pruning.  No exception, lr0 included (0.01 on both paths).
 
-THERE IS NO EXCEPTION, lr0 included.  That is what Isomorphic Pruning's "recover under the
-same protocol" argument actually asks for.
+Matched to detect/:
 
-lr0 = 0.01 on both paths (the user's decision, 2026-09-13).  How it got here:
+  lrf    = 0.01    the final lr is lr0 * lrf, so both paths end at 1e-4
+  cos_lr = False   ultralytics' default linear decay
 
-  * The first unified recipe used 0.001: the fine-tune was indifferent between 0.01 and
-    0.001 on FP32 mAP (0.6947 vs 0.6963, phase 0 of run_prune_sweep.py), and the detection
-    project's lr sweep had picked 0.001.  Both of those were judged on FP32.
-  * Judged on what ships -- INT8 mask IoU after prune + fine-tune -- a root trained at 0.01
-    beat one trained at 0.001 by +0.0081 (0.8670 vs 0.8589) with everything downstream
-    identical, even though the 0.001 root had the HIGHER baseline FP32 mAP (0.7437 vs
-    0.7414).  A second 0.01 root (150 ep, cosine) agreed at +0.0067.  RESULTS.md 5.8.1.
-  * The user had predicted this from YOLOv8: a low lr can buy FP32 accuracy and cost INT8
-    accuracy.  Choosing a learning rate on FP32 picks the wrong one.
-
-Matched to the detection project where that does not conflict:
-
-  lrf    = 0.01    what every one of their campaign runs actually used (their RECIPE
-                   documented 0.1 while every script overrode it with --set lrf=0.01)
-  cos_lr = False   ultralytics' default linear decay, which is what they ran
-
-Note what `lrf` means: the final lr is lr0 * lrf, so both paths end at 1e-4.
-
-WHAT IS NOT MEASURED ON THIS DATASET.  `scale=0.2` came from detection, where it stops
-RandomPerspective.box_candidates' absolute 2-pixel gate from deleting shrunken small COCO
-labels.  Hair covers ~32% of the frame, so that failure mode cannot occur here and 0.2 may
-simply be leaving augmentation on the table.  It is identical on both paths, so it distorts
-no comparison -- it is only possibly suboptimal for both.
+`scale=0.2` comes from detect/, where it stops RandomPerspective.box_candidates' absolute
+2-pixel gate from deleting shrunken small labels.  If your objects are large that failure mode
+cannot occur and you may want more scale augmentation; change it here so both paths move
+together.
 """
 
 from __future__ import annotations
@@ -47,9 +26,7 @@ __all__ = ["RECIPE", "EPOCHS", "BASELINE_LR0", "FINETUNE_LR0", "recipe_for",
 BASELINE_LR0 = 0.01
 FINETUNE_LR0 = 0.01
 
-# Both paths.  At lr0=0.01 the baseline peaked at epoch 71 of 150 and then declined, so 150
-# was already past useful, and both viable fine-tune arms peaked at 48-55 of 100.  100 is
-# detection's length and leaves headroom over both observed peaks.
+# Both paths.
 EPOCHS = 100
 
 RECIPE = {
@@ -59,17 +36,11 @@ RECIPE = {
     "lrf": 0.01,
     "cos_lr": False,
 
-    # No warmup on either path, and both have been checked at lr0=0.01: a baseline started
-    # from COCO weights with no warmup showed no first-epoch spike (box_loss 0.816, then
-    # 0.794 / 0.803), and a pruned fine-tune at 0.01 without warmup recovered as well as one
-    # at 0.001 (phase 0, 0.6947 vs 0.6963).  Round 2026-09-13 re-measures warmup=3 at 0.01,
-    # since high learning rates are exactly what warmup exists for.
+    # No warmup on either path.
     "warmup_epochs": 0.0,
 
-    # mosaic off, from detection and on its own merits: four images packed into a 320 canvas
-    # shrink everything, which hurts at low resolution, and the mosaic loader is CPU-bound.
-    # Nothing about a single large-region class wants it either -- one class filling ~32% of the frame has no
-    # small-object regime for mosaic to help with.
+    # mosaic off (as in detect/): four images packed into a 320 canvas shrink everything,
+    # which hurts at low resolution, and the mosaic loader is CPU-bound.
     "mosaic": 0.0,
     "close_mosaic": 0,        # 0, not 10: leaving 10 implies mosaic ran at all
     "scale": 0.2,
@@ -93,15 +64,9 @@ def recipe_for(kind: str) -> dict:
 # ======================================================================================
 # THE RULE, enforced rather than documented
 # ======================================================================================
-# Every pruning experiment must be rooted in a baseline trained with THIS recipe, and every
-# fine-tune must use it too.  No exceptions, and no inherited checkpoints.
-#
-# This is checked in code because documentation did not hold.  Over this project's history
-# the root baseline was silently retrained four times -- ultralytics' defaults (mosaic on),
-# then mosaic off with warmup, then cosine decay, then lr0=0.01 -- and each time a sweep was
-# already running against the previous one.  A pruning curve is a difference against its
-# root, so a root trained under different settings makes every point on the curve partly a
-# measurement of that difference.  A stale .pt on disk looks exactly like a fresh one.
+# Pruning must start from a baseline trained with THIS recipe, and every fine-tune uses it
+# too.  Checked in code (prune.py calls assert_uniform_recipe) because a baseline trained
+# under other settings looks exactly like a correct one on disk.
 #
 # Checked keys are RECIPE's plus `epochs`.  Only checkpoints carrying ultralytics-style
 # train_args are checked; a pruned checkpoint written by prune.py carries its own small dict

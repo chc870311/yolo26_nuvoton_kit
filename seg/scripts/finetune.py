@@ -1,13 +1,18 @@
 #!/usr/bin/env python
 """Fine-tune a pruned (or plain) YOLO26-seg checkpoint.
 
-Copied from the detection project (yolo26_prune/scripts/finetune.py).
+Copied from detect/scripts/finetune.py.
 
 Drives ``PrunedSegmentationTrainer`` directly rather than going through ``YOLO(...).train()``:
 the wrapper loads the checkpoint on construction and again after training, and silently
 merges the checkpoint's stored ``imgsz``/``data`` into your overrides.  With a pruned model
 every extra unpickle is another chance to fail, and a silently-substituted imgsz would
-invalidate the whole comparison.
+train at a resolution you did not ask for.
+
+⚠️ GPU selection: if CUDA_VISIBLE_DEVICES is not set, this script falls back to a hard-coded
+device UUID from the development machine, which will not exist on yours.  Set
+CUDA_VISIBLE_DEVICES yourself before running, e.g. ``CUDA_VISIBLE_DEVICES=0``; ``--device``
+then indexes within that set.
 
 Everything the trainer writes (``best.pt``, ``results.csv``, plots) lands in
 ``trainer.save_dir`` exactly as usual.  Checkpoints stay FP32 -- see
@@ -21,11 +26,9 @@ import os
 import sys
 from pathlib import Path
 
-# Pin a GPU before torch initializes CUDA.  setdefault, not assignment: run_prune_sweep.py
-# hands each parallel job its own card through the environment, and that must win.  Run
-# standalone, this falls back to seg's first RTX 2080 Ti.  UUID, not index -- a fourth card sits on
-# the PCI bus ahead of ours but is invisible to the driver, and any driver reload can
-# renumber the rest (see CLAUDE.md).
+# CUDA_VISIBLE_DEVICES must be set before torch initializes CUDA.  setdefault, not
+# assignment: a value you set wins.  Otherwise this falls back to the development machine's
+# GPU UUID, which will not match yours -- set CUDA_VISIBLE_DEVICES (e.g. =0) before running.
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "GPU-d3c7f820-a559-ae42-c49c-d25d794f2e2e")
 
 import yaml
@@ -36,17 +39,11 @@ from yolo26_seg import PrunedSegmentationTrainer, recipe_for, require_free_disk
 from yolo26_seg.recipe import EPOCHS
 from yolo26_seg.patches import attach_distill_anneal
 
-# Corrected recipe.  The stock defaults restart a converged checkpoint at lr0=0.01 with a
-# 3-epoch warmup, which is a partial retrain, not a fine-tune -- that alone can land below
-# the starting point.  `scale` is lowered because RandomPerspective.box_candidates uses an
-# ABSOLUTE 2-pixel threshold: at imgsz=320 an object that was 8 px at 640 becomes 4 px, and
-# scale=0.5 can shrink it to 2 px, at which point the label is DELETED and that location is
-# trained as background.  Note close_mosaic does NOT turn scale off.
-# The recipe now lives in yolo26_seg/recipe.py and is SHARED with the baseline, so the two
-# cannot drift apart -- see that module for why, and for the one setting (lr0) that differs
-# on purpose.  Previously this file carried its own copy, tuned on COCO, and the baseline ran
-# on ultralytics' defaults; the resulting augmentation mismatch was folded into every
-# "baseline minus pruned" difference.
+# The recipe lives in yolo26_seg/recipe.py and is SHARED with train.py, so the two cannot
+# drift apart.  `scale` is lowered because RandomPerspective.box_candidates uses an ABSOLUTE
+# 2-pixel threshold: at imgsz=320 an object that was 8 px at 640 becomes 4 px, and scale=0.5
+# can shrink it to 2 px, at which point the label is DELETED and that location is trained as
+# background.  Note close_mosaic does NOT turn scale off.
 RECIPE = {**recipe_for("finetune"), "plots": False,
           "save_json": False}      # scored separately, at a fixed imgsz
 
@@ -104,13 +101,12 @@ def main():
             pass
         over[k] = v
 
-    # args.seed does not move a fine-tune on its own: ultralytics seeds the dataloader's shuffle
+    # `seed` alone does not change a fine-tune: ultralytics seeds the dataloader's shuffle
     # generator with a hardcoded constant (data/build.py: 6148914691236517205 + RANK), and a
-    # fine-tune loads its weights instead of initializing them -- so seeds 0/1/2 used to give
-    # results identical to four decimals (RESULTS.md 5.2).  RANK in that module feeds nothing
-    # but that one seed (checked on ultralytics 8.4.121), so offsetting it by the seed makes the
-    # data order -- and the worker augmentation streams derived from it -- depend on the seed,
-    # while seed 0 leaves it untouched and reproduces every earlier run exactly.
+    # fine-tune loads its weights instead of initializing them, so different seeds give the
+    # same run.  RANK in that module feeds nothing but that one seed (ultralytics 8.4.121), so
+    # offsetting it by the seed makes the data order -- and the worker augmentation streams
+    # derived from it -- depend on the seed.  seed 0 leaves it untouched.
     seed = int(over.get("seed", 0) or 0)
     if seed:
         import ultralytics.data.build as _ubuild

@@ -1,8 +1,7 @@
 #!/usr/bin/env python
 """Prune a YOLO26-seg checkpoint and write an FP32 checkpoint ready for fine-tuning.
 
-Copied from the detection project (yolo26_prune/scripts/prune.py); the pipeline and every
-guard in it are unchanged.  What differs is the task ("segment"), the dataset, and the
+Copied from detect/scripts/prune.py; the pipeline and every guard in it are unchanged.  What differs is the task ("segment"), the dataset, and the
 width-alignment whitelist, which must now also admit nm=32 mask coefficients.
 
 Pipeline:  load -> _v2 transform -> prune -> (optional) SiLU->ReLU6 -> save
@@ -11,10 +10,9 @@ Ordering matters:
   * ``_v2`` first, because DepGraph cannot prune a chunk()'d conv.
   * activation swap AFTER pruning: GroupMagnitudeImportance scores weights only, so the
     activation is irrelevant to what gets removed, and doing both before one fine-tune
-    lets a single budget repair both perturbations.  Record the mAP after the swap but
-    before fine-tuning separately, or you cannot attribute the recovery.
+    lets a single budget repair both perturbations.
 
-Saves FP32 with ``train_args`` -- see yolo26_prune.patches.no_half for why half precision
+Saves FP32 with ``train_args`` -- see yolo26_seg.patches.no_half for why half precision
 destroys a pruned model, and note that a checkpoint without ``train_args`` loses imgsz,
 which later breaks both export calibration and the distillation dummy forward.
 """
@@ -68,8 +66,8 @@ def main():
     ap.add_argument("--weights", default="runs/train/seg320_hardswish/weights/best.pt")
     ap.add_argument("--out", required=True)
     ap.add_argument("--ratio", type=float, default=0.30,
-                    help="channel pruning ratio; 0 = transform + activation swap only, which "
-                         "is how the unpruned control group gets the same graph as A and B")
+                    help="channel pruning ratio; 0 = transform + activation swap only (an "
+                         "unpruned model with the same graph as a pruned one)")
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--head-mode",
                     choices=["frozen", "dw_free", "intermediates", "dw_free_strict",
@@ -77,38 +75,31 @@ def main():
                     help="kit default dw_free_proto.  NOTE this differs from the detect "
                          "side's frozen, deliberately: on a segmentation head frozen also "
                          "freezes the prototype branch, including the ConvTranspose2d whose "
-                         "output is the largest tensor in the model -- that is where "
-                         "dw_free's SRAM advantage comes from.  dw_free_proto is the arm "
-                         "this project ships and measured.")
+                         "output is the largest tensor in the model.")
     ap.add_argument("--keep-stem", action="store_true",
                     help="never prune model.0 / model.1.  Forcing requires_grad (below) makes the "
                          "traced graph complete, and a side effect is that the first two backbone "
                          "convs join prunable groups and get halved at ANY ratio (16->8, 32->16, even "
-                         "at 5%%).  Detection measured -0.025 INT8 mAP from that at equal parameters, "
-                         "with no SRAM saving since Vela pads activations to 16 channels.  Off by "
-                         "default so every existing result stays reproducible.")
+                         "at 5%%), with no SRAM saving since Vela pads activations to 16 channels.  "
+                         "Off by default.")
     ap.add_argument("--round-to", type=int, default=1,
                     help="kit default 1.  The hardware storage quantum is 16, not 8, so 8 "
                          "carries the rounding-cliff risk without buying SRAM; 1 cannot hit "
                          "the cliff at all.  Use 16 if you are optimising SRAM, and measure "
                          "it yourself -- its reachability floor is higher.")
     ap.add_argument("--act", choices=["silu", "relu6", "relu", "tanh", "hardswish", "leakyrelu"],
-                    default="silu",   # the seg baselines are already trained WITH hardswish,
-                                      # so the default here is "change nothing"
+                    default="silu",   # "change nothing": train with --act instead, so the
+                                      # weights are learned with the deployed activation
                     help="activation to swap SiLU for, AFTER pruning (importance scores weights, "
                          "not activations, so the order is free and one fine-tune repairs both). "
-                         "Ethos-U55 cost, measured on the dense model @320: silu 61.50 ms "
-                         "(LOGISTIC+MUL = two ops), hardswish 41.17 ms (one NPU op), "
-                         "relu6 32.10 ms (fused into the conv, zero cost).")
+                         "On Ethos-U55: silu lowers to two ops (LOGISTIC+MUL), hardswish is one "
+                         "NPU op, relu6 is fused into the conv.")
     ap.add_argument("--relu6", action="store_true", help="deprecated alias for --act relu6")
-    # ⚠️ "taylor" is GroupTaylorImportance, which SKIPS BatchNorm (verified in this env
-    # 2026-10-10): importance.py:507 comments "# BN" but tests prune_groupnorm_out_channels, and a
-    # BatchNorm layer's prune_fn is a different bound method, so gamma*grad never contributes.  Our
-    # model has 143 BN layers over 162 convs, so almost every group is affected -- group scores move
-    # a median 3.2% (detection's intervention measurement).  Call it "conv-term-only Taylor" in any
-    # write-up, not group Taylor.  NOT fixed on purpose: fixing it would make our arms
-    # incomparable with detection's 24 Taylor runs.  See RESULTS.md 5.29.  "magnitude" is
-    # unaffected -- GroupMagnitudeImportance tests the correct function -- and that is what ships.
+    # ⚠️ "taylor" is torch-pruning's GroupTaylorImportance, which SKIPS BatchNorm: importance.py
+    # comments "# BN" but tests prune_groupnorm_out_channels, and a BatchNorm layer's prune_fn is
+    # a different bound method, so gamma*grad never contributes -- it is conv-term-only Taylor.
+    # Not patched here.  "magnitude" is unaffected (GroupMagnitudeImportance tests the correct
+    # function).
     ap.add_argument("--importance", choices=["magnitude", "taylor", "lamp"], default="lamp",
                     help="taylor scores |w * dL/dw| on the real detection loss -- but see the "
                          "comment above: this version's Taylor drops the BatchNorm term, so it "
@@ -119,8 +110,8 @@ def main():
     ap.add_argument("--calib-batch", type=int, default=16)
     ap.add_argument("--calib-device", default="cuda:0")
     ap.add_argument("--allow-nonuniform-root", action="store_true",
-                    help="prune from a baseline that does NOT match the uniform recipe. Only "
-                         "for experiments measuring the root's own effect -- see DECISIONS.md")
+                    help="prune from a baseline that does NOT match the uniform recipe "
+                         "(yolo26_seg/recipe.py); skips that check")
     ap.add_argument("--skip-v2", action="store_true",
                     help="input is already _v2 (iterative rounds after the first)")
     args = ap.parse_args()
@@ -129,15 +120,9 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     example = torch.randn(1, 3, args.imgsz, args.imgsz)
 
-    # THE RULE: a pruning experiment is a difference against its root, so the root has to
-    # have been trained with the uniform recipe.  Checked here because this is the single
-    # gate every pruning experiment passes through.
-    #
-    # --allow-nonuniform-root exists for exactly one purpose: measuring what the rule's
-    # premise is worth.  The rule assumes the root's own training settings do not change the
-    # conclusions drawn downstream, and testing that assumption necessarily means pruning
-    # from a root that violates it.  Anything else that sets this flag is defeating the guard
-    # rather than using it.
+    # The baseline being pruned must have been trained with the uniform recipe
+    # (yolo26_seg/recipe.py), so it and its pruned fine-tunes are trained alike.  Checked here
+    # because every prune passes through this script.  --allow-nonuniform-root skips it.
     if args.allow_nonuniform_root:
         print("WARNING: --allow-nonuniform-root -- the root may NOT match the uniform recipe. "
               "Only valid for experiments that are measuring the root's effect itself.")
@@ -150,8 +135,8 @@ def main():
     # dependency graph by walking grad_fn backwards from the output, so with no gradients the
     # traced graph collapses to a single node, get_all_groups() yields nothing, and step() then
     # prunes NOTHING -- silently, with no error and a happy-looking "-0.0%" log line.
-    # Round 1 only escaped this by accident: replace_with_v2() builds fresh Conv modules whose
-    # parameters default to requires_grad=True, which was enough to keep the graph connected.
+    # (replace_with_v2()'s fresh Conv modules default to requires_grad=True, but with
+    # --skip-v2 nothing else would re-enable them.)
     for prm in model.parameters():
         prm.requires_grad_(True)
     assert_one2many_alive(model, where="prune start")
@@ -201,10 +186,8 @@ def main():
         "Pruning failed silently; do NOT spend a fine-tune budget on this checkpoint."
     )
     # "MAC ratio", NOT "speed-up": this is arithmetic on multiply-accumulates and it does not
-    # predict latency on this part.  Measured 2026-11-09 on matched COCO arms -- MACs overstate
-    # the cycle cost on BOTH lines, and by wildly different factors: detection +31.2% MACs for
-    # +4.7% Vela cycles (6.6x out), segmentation +26.9% MACs for +18.8% cycles (1.4x out).  The
-    # U55 is not MAC-bound here, so for any latency claim compile it and read Vela's cycles.
+    # predict latency on this part -- the U55 is not MAC-bound here.  For latency, compile with
+    # Vela and read its cycle count.
     print(f"out: {p1/1e6:.4f} M params (-{(1-p1/p0)*100:.1f}%)  "
           f"{m1/1e9:.4f} GMACs (-{(1-m1/m0)*100:.1f}%)  MAC ratio {m0/m1:.2f}x "
           f"(NOT a speed-up -- compile and read Vela cycles)")
@@ -230,9 +213,9 @@ def main():
     # which are pinned by build_ignored_layers and must NOT be flagged.
     allowed = {4, 4 * head.reg_max, head.nc, getattr(head, "nm", None)} - {None}
     # A layer the UNPRUNED model already had below round_to can never satisfy the alignment --
-    # it would have to grow.  model.2.m.0.cv1 is natively 8 channels, so --round-to 16 used to
-    # die here even though the prune itself was fine (2026-10-08).  Untouched layers are
-    # legitimate whatever their width; only widths this run CHOSE are held to the alignment.
+    # it would have to grow (e.g. model.2.m.0.cv1 is natively 8 channels, which --round-to 16
+    # cannot satisfy).  Untouched layers are legitimate whatever their width; only widths this
+    # run CHOSE are held to the alignment.
     native = {n: c for n, _, c in widths_before}
     bad = [(n, c) for n, i, c in widths
            if c % args.round_to and c not in allowed and native.get(n) != c]
