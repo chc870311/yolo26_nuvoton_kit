@@ -63,7 +63,8 @@ def save_ckpt(model, path: Path, train_args: dict) -> None:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--weights", default="runs/train/seg320_hardswish/weights/best.pt")
+    ap.add_argument("--weights", required=True,
+                    help="your root checkpoint, e.g. runs/train/myroot/weights/best.pt")
     ap.add_argument("--out", required=True)
     ap.add_argument("--ratio", type=float, default=0.30,
                     help="channel pruning ratio; 0 = transform + activation swap only (an "

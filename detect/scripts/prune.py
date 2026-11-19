@@ -240,9 +240,10 @@ def main():
             print(f"  taylor_bnfix: BN term changed {imp.n_changed}/{imp.n_groups} group scores")
             assert imp.n_changed > 0, (
                 f"taylor_bnfix scored {imp.n_groups} groups and the BN term changed NONE of "
-                "them, so the pitfall-27 patch is not doing anything.  Check whether "
+                "them, so the BN-term patch (BNFixedGroupTaylor in yolo26_prune/pruner.py) is "
+                "not doing anything.  Check whether "
                 "torch_pruning.pruner.function.prune_groupnorm_out_channels still exists and "
-                "whether importance.py still compares against it.")
+                "whether torch_pruning's importance.py still compares against it.")
         del pruner
         assert_one2many_alive(model, where="after prune")
         if args.force_quantum:
@@ -256,7 +257,7 @@ def main():
             assert_one2many_alive(model, where="after force_quantum")
             assert forced, (
                 "--force-quantum was requested but no cliff-skipped group exists at this ratio; "
-                "that makes this arm identical to the plain aligned arm -- do not spend a "
+                "that makes this run identical to one without --force-quantum -- do not spend a "
                 "fine-tune budget on it")
             print(f"force_quantum: {len(forced)} group(s) taken down to the quantum "
                   f"({sum(a - b for _, a, b in forced)} channels the cliff was holding)")

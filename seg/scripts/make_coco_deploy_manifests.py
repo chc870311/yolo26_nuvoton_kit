@@ -1,6 +1,10 @@
 #!/usr/bin/env python
 """Regenerate the ``outputs`` table of each ``cocoseg*`` deploy manifest from its pre-Vela TFLite.
 
+Expects ``<models-dir>/cocoseg*/manifest.json`` plus exactly one ``*_full_integer_quant.tflite``
+in each such folder, and exits with an error if no folder matches.  The shipped ``models/``
+folders are final, use a different layout, and are not meant to be rewritten.
+
 idx is the tensor's POSITION in the TFLite output signature.  get_output_details() already
 returns outputs in signature order, so it is enumerated as-is.  Do NOT sort it: o["index"] is
 the tensor's id INSIDE THE GRAPH, not its signature position, and sorting by it (or by anything)
@@ -70,15 +74,20 @@ def md5(p: pathlib.Path) -> str:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--models-dir", required=True, help="the deploy branch's models/ directory")
+    ap.add_argument("--models-dir", required=True, help="directory holding cocoseg*/ folders (manifest.json + one "
+                         "*_full_integer_quant.tflite each)")
     ap.add_argument("--nc", type=int, default=80)
     ap.add_argument("--nm", type=int, default=32)
     a = ap.parse_args()
 
     root = pathlib.Path(a.models_dir)
-    for d in sorted(root.iterdir()):
-        if not d.name.startswith("cocoseg"):
-            continue
+    matched = [d for d in sorted(root.iterdir()) if d.name.startswith("cocoseg")]
+    if not matched:
+        sys.exit(f"{root}: no folder whose name starts with 'cocoseg', so there is nothing to "
+                 "rewrite.  This script only handles cocoseg*/ folders holding manifest.json "
+                 "and one *_full_integer_quant.tflite; the shipped models/ folders are not in "
+                 "that layout and must not be rewritten.")
+    for d in matched:
         man_path = d / "manifest.json"
         man = json.loads(man_path.read_text())
         pre = [f for f in d.glob("*_full_integer_quant.tflite") if "_vela" not in f.name]
@@ -89,10 +98,9 @@ def main():
         man["outputs_note"] = (
             "idx is the tensor's POSITION in the tflite output signature, taken from "
             "get_output_details() without reordering, and every entry is verified against the "
-            "shape its meaning implies before being written.  A previous version of this table "
-            "sorted by the in-graph tensor id, which silently paired idx and meaning with the "
-            "wrong tensors; the ground team's generator caught it by comparing shapes and nothing "
-            "reached a board.  Scales differ per model, so never copy this table from another one."
+            "shape its meaning implies before being written.  Sorting by the in-graph tensor id "
+            "would silently pair idx and meaning with the wrong tensors.  Scales differ per "
+            "model, so never copy this table from another one."
         )
         # the model bytes did not change, so the md5 map must not change either
         for name, recorded in man.get("md5", {}).items():

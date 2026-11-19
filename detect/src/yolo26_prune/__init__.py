@@ -18,7 +18,7 @@ if ultralytics.__version__ != PINNED_ULTRALYTICS:
         f"yolo26_prune was written against ultralytics {PINNED_ULTRALYTICS}, "
         f"found {ultralytics.__version__}. The patched internals "
         "(Detect.forward / BaseTrainer.save_model / DetectionTrainer.get_model) may have "
-        "moved. Re-run scripts/prune_dryrun.py before trusting any result.",
+        f"moved. Install ultralytics=={PINNED_ULTRALYTICS} before trusting any result.",
         RuntimeWarning,
         stacklevel=2,
     )

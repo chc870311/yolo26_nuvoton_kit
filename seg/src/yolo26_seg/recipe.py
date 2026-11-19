@@ -108,6 +108,6 @@ def assert_uniform_recipe(ckpt_path, epochs: int = EPOCHS, where: str = "") -> N
             "  Every pruning experiment has to be rooted in a baseline trained with this\n"
             "  recipe -- a curve is a difference against its root, so a root trained under\n"
             "  other settings puts that difference into every point. Retrain the baseline\n"
-            "  (scripts/run_baseline.sh) or, if the recipe itself changed on purpose, redo\n"
-            "  the runs that depended on the old one."
+            "  (scripts/train.py, step 1 of HANDOVER_ROUTE_B.md) or, if the recipe itself\n"
+            "  changed on purpose, redo the runs that depended on the old one."
         )
