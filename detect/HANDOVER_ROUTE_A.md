@@ -42,8 +42,8 @@ python scripts/prune.py \
     --ratio 0.30 --imgsz 320
 ```
 
-**預設就是這個 kit 建議的組合**：`--importance lamp`、`--round-to 1`、`--head-mode frozen`、
-`--act hardswish`。每一個的代價寫在根目錄 README 的預設表裡，**請讀那張表再決定要不要改。**
+**預設值就是交付的 `detect_320` 用的設定**：`--importance lamp`、`--round-to 1`、`--head-mode frozen`、
+`--act hardswish`（見 `models/detect_320/manifest.json` 的 `pruning`）。
 
 ⚠️ **「剪 30%」指的是通道數，不是參數量。** 進出維度都會剪，所以實際參數削減接近
 `1 - (1-p)²`——剪 30% 的通道大約是剪掉 51% 的參數。
@@ -69,24 +69,31 @@ python scripts/finetune.py \
 原因：剪枝後存活的 BatchNorm `running_var` 有些非常小，fp16 可能把它捨進成 **0**，
 推論時 `1/sqrt(0)` 就是 NaN。**第一個 epoch 的 loss 是 NaN 的話，先回來查這件事。**
 
-⚠️ **改 `seed` 不會改變資料順序。** ultralytics 的 DataLoader generator 用的是一個寫死的
-常數，所以同設定重跑會得到**逐位元相同**的結果。那是必然，不是「結果很穩」的證據。
-要估變異必須改 `data/build.py` 的 `RANK`（見根 README）。
+⚠️ **要換資料順序重跑，用 `--set seed=1`（或 2、3……）。** 微調是從權重開始而不是重新初始化，
+所以 ultralytics 自己的 `seed` 改不到資料順序，同設定重跑會得到**逐位元相同**的結果；
+`finetune.py` 已經把 `seed` 接到資料順序上。`seed=0` 跟沒設一樣。
 
 ## 4. 匯出 → INT8 → Vela
 
 ```bash
-python scripts/generate_calib_data.py --img-dir <你的訓練影像目錄> --imgsz 320 --n 300
-bash scripts/export_tflite.sh runs/ft/r30/weights/best.pt r30
+mkdir -p runs/onnx
+python scripts/export_onnx.py --weights runs/ft/r30/weights/best.pt --imgsz 320 --out runs/onnx/r30.onnx
+python scripts/generate_calib_data.py --img-dir <你的訓練影像目錄> --imgsz 320 --n-img 300 -o calib_320.npy
+bash scripts/export_tflite.sh runs/onnx/r30.onnx calib_320.npy runs/export/r30
 ```
 
-產出一個 `models/<名>/` 資料夾，裡面是 `manifest.json` + `*_vela.tflite` + 報告。
-**那就是 `board/` 吃的格式** —— 接下去看 `../board/HANDOFF_BOARD.md`。
+產出在 `runs/export/r30/`：INT8 模型 `r30_full_integer_quant.tflite`、Vela 編好的
+`vela/r30_full_integer_quant_vela.tflite`、以及 `vela.log`。
+
+**接到板子上：** 匯出**不會產生 `manifest.json`**。`board/` 吃的是 `models/<名>/` 資料夾
+（`manifest.json` + `*_vela.tflite`），`manifest.json` 的欄位和寫法見 `../board/HANDOFF_BOARD.md` 第 2 節，
+範例是 `../models/detect_320/manifest.json`。
+⚠️ **輸出表（順序、scale、zero_point）要從你自己的 tflite 讀，不能抄別的模型的**，
+而且要照模型輸出的簽章順序排，**不要依 `index` 排序**（`index` 是圖裡的張量編號，不是輸出順序）。
 
 🔴 **匯出會切成 6 個獨立輸出（3 個 box + 3 個 cls），不要改成單一輸出。**
 per-tensor INT8 下一個張量只有一組 scale，而框的座標是 0~320、類別分數是 0~1。
 綁在一起 `scale ≈ 320/255`，**所有類別機率會被量化成 0**。
-實測在這個 kit 的偵測模型上，單輸出比拆開低 **1.09 mAP**。
 
 ⚠️ **HardSwish 的 ONNX 匯出必須 `opset 14`**（腳本已經設了）。opset 13 下 torch 會**靜默地**
 把它拆成 Add/Clip/Mul/Div —— 照樣匯出、照樣能跑，但一個 NPU 算子變成四個節點。
@@ -94,12 +101,12 @@ per-tensor INT8 下一個張量只有一組 scale，而框的座標是 0~320、�
 ## 5. 量 INT8 的分數
 
 ```bash
-python scripts/eval_tflite.py --tflite models/r30/model_int8.tflite \
+python scripts/eval_tflite.py --tflite runs/export/r30/r30_full_integer_quant.tflite \
     --img-dir <驗證影像> --val-list <清單> --anno <instances_val2017.json>
 ```
 
-🔴 **一定要量 INT8，不要只看 FP32。** 這不是謹慎，是我們量過的事：有一組迭代剪枝的模型
-FP32 全部過 0.2 的門檻，**INT8 全部不過**。剪枝文獻普遍只報 FP32。
+🔴 **一定要量 INT8，不要只看 FP32。** 燒進板子的是 INT8 模型，而 FP32 分數好不代表 INT8 也好 ——
+兩個模型的 FP32 排名和 INT8 排名可能相反。
 
 ⚠️ `evaluate.py` 需要 `--anno` 或環境變數 `COCO_ANNO`。**指錯檔案會得到一個看起來合理的
 錯分數** —— 評估只對「有預測的影像」計分，所以標註檔不對就是在對一個子集算 AP。
