@@ -23,7 +23,13 @@ is NO 16-bin DFL softmax to undo, unlike the YOLOv8 reference postprocessor.
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
+
+# Import yolo26_prune from this repo's src/, like prune.py / finetune.py / evaluate.py do.
+# Without this line the import relies on whatever the conda env has installed, so it fails
+# with ModuleNotFoundError on a fresh env, or silently loads a different copy of the package.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import torch
 from ultralytics.nn.tasks import load_checkpoint
