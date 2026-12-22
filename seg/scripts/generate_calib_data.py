@@ -33,7 +33,7 @@ def main():
                     help="DIRECTORY of training images (not a file list).  Calibration must "
                          "come from the training distribution at the deployment resolution; "
                          "a path to a .txt list silently globs zero jpgs.")
-    ap.add_argument("--imgsz", type=int, default=192)
+    ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--n-img", type=int, default=300)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("-o", "--out", default=None)

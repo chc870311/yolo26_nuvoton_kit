@@ -2,29 +2,16 @@
 """Train yolo26n-seg on your dataset.
 
 Runs in the training env (yolo26_prune).  Starts from COCO-pretrained yolo26n-seg.pt.
-
-⚠️ GPU selection: if CUDA_VISIBLE_DEVICES is not set, this script falls back to a hard-coded
-device UUID from the development machine (GPU_UUID below), which will not exist on yours.
-Set CUDA_VISIBLE_DEVICES yourself before running, e.g. ``CUDA_VISIBLE_DEVICES=0 python
-scripts/train.py ...``.  Exactly one GPU must be visible.
 """
 
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
-# CUDA_VISIBLE_DEVICES must be set before torch initializes CUDA.  A value you set wins;
-# otherwise this falls back to the development machine's GPU UUID, which will not match
-# yours -- set CUDA_VISIBLE_DEVICES (e.g. =0) before running.
-GPU_UUID = "GPU-d3c7f820-a559-ae42-c49c-d25d794f2e2e"        # development machine's GPU
-os.environ.setdefault("CUDA_VISIBLE_DEVICES", GPU_UUID)
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import torch
 import yaml
 from ultralytics import YOLO
 
@@ -52,6 +39,7 @@ def main():
     # you asked for it.
     ap.add_argument("--project", default=str(Path(__file__).resolve().parents[1] / "runs/train"))
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--device", default="0", help="GPU index, or cpu")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--patience", type=int, default=100)
     ap.add_argument("--extra", nargs="*", default=[],
@@ -59,14 +47,6 @@ def main():
     args = ap.parse_args()
 
     require_free_disk(args.project, need_gib=20)
-
-    assert torch.cuda.is_available(), "no CUDA device visible -- check the GPU UUID"
-    assert torch.cuda.device_count() == 1, (
-        f"expected exactly 1 visible GPU, got {torch.cuda.device_count()}; "
-        "this project must not touch the detection project's cards"
-    )
-    print(f"GPU: {torch.cuda.get_device_name(0)} "
-          f"({torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f} GB)")
 
     name = args.name or f"seg{args.imgsz}_{args.act or 'silu'}_e{args.epochs}"
     model = YOLO(args.model)
@@ -87,7 +67,7 @@ def main():
         project=args.project,
         name=name,
         exist_ok=False,
-        device=0,                 # index 0 *within* the CUDA_VISIBLE_DEVICES mask above
+        device=args.device,
         plots=True,
     )
     if args.seed != 0:

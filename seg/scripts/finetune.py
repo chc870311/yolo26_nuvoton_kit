@@ -9,11 +9,6 @@ merges the checkpoint's stored ``imgsz``/``data`` into your overrides.  With a p
 every extra unpickle is another chance to fail, and a silently-substituted imgsz would
 train at a resolution you did not ask for.
 
-⚠️ GPU selection: if CUDA_VISIBLE_DEVICES is not set, this script falls back to a hard-coded
-device UUID from the development machine, which will not exist on yours.  Set
-CUDA_VISIBLE_DEVICES yourself before running, e.g. ``CUDA_VISIBLE_DEVICES=0``; ``--device``
-then indexes within that set.
-
 Everything the trainer writes (``best.pt``, ``results.csv``, plots) lands in
 ``trainer.save_dir`` exactly as usual.  Checkpoints stay FP32 -- see
 ``yolo26_seg.patches.no_half``.
@@ -22,14 +17,8 @@ Everything the trainer writes (``best.pt``, ``results.csv``, plots) lands in
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
-
-# CUDA_VISIBLE_DEVICES must be set before torch initializes CUDA.  setdefault, not
-# assignment: a value you set wins.  Otherwise this falls back to the development machine's
-# GPU UUID, which will not match yours -- set CUDA_VISIBLE_DEVICES (e.g. =0) before running.
-os.environ.setdefault("CUDA_VISIBLE_DEVICES", "GPU-d3c7f820-a559-ae42-c49c-d25d794f2e2e")
 
 import yaml
 

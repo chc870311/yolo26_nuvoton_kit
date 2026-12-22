@@ -1,0 +1,3 @@
+ethos-u-vela==3.10.0
+numpy==1.26.4
+flatbuffers==23.5.26

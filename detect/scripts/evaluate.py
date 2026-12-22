@@ -105,7 +105,7 @@ def run_val(weights: str, data: str, imgsz: int, batch: int, device: str,
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--weights", required=True)
+    ap.add_argument("--weights", default=None, help="checkpoint to validate (not needed with --score-only)")
     ap.add_argument("--data", default="configs/coco.yaml")
     ap.add_argument("--anno", default=os.environ.get("COCO_ANNO"),
                     help="COCO 格式的標註 json(例如 instances_val2017.json)。"
@@ -119,6 +119,8 @@ def main():
     ap.add_argument("--score-only", default=None,
                     help="skip inference and score an existing predictions.json")
     args = ap.parse_args()
+    if not args.score_only and not args.weights:
+        ap.error("--weights is required unless --score-only is given")
 
     rows = {}
     if args.score_only:
@@ -130,7 +132,7 @@ def main():
                 name=f"{args.name}_{sz}" if args.name else None), args.anno)
 
     hdr = f"{'imgsz':>7} " + " ".join(f"{k:>10}" for k in STAT_KEYS)
-    print(f"\n===== {args.weights} =====")
+    print(f"\n===== {args.weights or args.score_only} =====")
     print(hdr)
     print("-" * len(hdr))
     for sz, r in rows.items():

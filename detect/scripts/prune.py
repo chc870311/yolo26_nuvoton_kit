@@ -74,9 +74,7 @@ def main():
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--head-mode", choices=["frozen", "dw_free", "intermediates"], default="frozen")
     ap.add_argument("--round-to", type=int, default=1,
-                    help="通道對齊量。預設 1:真正的硬體量子是 16 不是 8,所以 8 既有取整懸崖"
-                         "的風險又買不到 SRAM;而 1 結構上踩不到懸崖(沒有量子可以掉下去),"
-                         "而懸崖不留任何 log。要省 SRAM 請試 16 並自己量 —— 見 HANDOVER_ROUTE_A.md 第 2 節")
+                    help="round every pruned layer's channel count to a multiple of this")
     ap.add_argument("--act", choices=["silu", "relu6", "relu", "tanh", "hardswish", "leakyrelu"],
                     default="silu",
                     help="activation to swap SiLU for, AFTER pruning (importance scores weights, "

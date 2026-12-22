@@ -14,8 +14,8 @@ CALIB="${2:?missing calibration .npy}"
 OUT="${3:-runs/export/$(basename "${ONNX%.onnx}")}"
 EXTRA="${4:-}"
 
-E="${YOLO26_EXPORT_BIN:?請設 YOLO26_EXPORT_BIN,指到 yolo26_export 環境的 bin 目錄 —— 它需要 TF 2.17 + numpy<2,跟訓練環境的 numpy 2.x 互斥,所以不能合併}"
-V="${YOLO26_VELA_BIN:?請設 YOLO26_VELA_BIN,指到 yolo26_vela 環境的 bin 目錄 —— vela 3.10 鎖 flatbuffers 23.5.26 而 TF 2.17 要 >=24.3.25,所以也不能跟上面合併}"
+E="${YOLO26_EXPORT_BIN:?set YOLO26_EXPORT_BIN to the bin/ of the yolo26_export env}"
+V="${YOLO26_VELA_BIN:?set YOLO26_VELA_BIN to the bin/ of the yolo26_vela env}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 mkdir -p "$OUT"

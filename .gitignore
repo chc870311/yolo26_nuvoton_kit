@@ -1,11 +1,7 @@
-# ⚠️ 這兩行是驗收步驟的副作用造成的,不是潔癖。
-# 跑 `--help` 是我們用來驗證腳本的方式(它會真的執行 argparse,所以會抓到 help 字串裡的
-# 語法錯)—— 但執行 python 會產生 __pycache__,而 .pyc 裡嵌著「建置時的絕對路徑」。
-# 2026-11-13 兩條線各中一次:seg 那邊的 gate 報了 8 個檔含絕對路徑、detect 這邊 commit 了 7 個,
-# 兩次都是自己的 --help 測試造出來的。
-# ⭐ 教訓:一個「會執行程式」的驗收步驟之後,要再跑一次「狀態類」的檢查,因為執行會改變狀態。
 __pycache__/
 *.pyc
-
-# 板端產生的 Keil 專案(board/ 自己也有一份,這裡是保險)
+runs/
 builds/
+calib*.npy
+calibration_image_sample_data_*.npy
+*.pt

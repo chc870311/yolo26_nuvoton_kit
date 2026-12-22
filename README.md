@@ -1,51 +1,65 @@
-# YOLO26 剪枝 → INT8 → Ethos-U55 → NuMaker-M55M1
+# YOLO26 → NuMaker-M55M1
 
-一整條可以跑的流程:在你自己的資料上剪枝 YOLO26、轉成 full-integer INT8 TFLite、
-用 Vela 編譯、產生 Keil 專案、燒進 NuMaker-M55M1,然後從 UART 看結果。
-支援**偵測**和**實例分割**。
+把 YOLO26n（偵測或實例分割）剪枝、量化成 full-INT8、用 Vela 編譯給 Ethos-U55，產生 Keil 專案並燒進 NuMaker-M55M1。
 
-⚠️ **這個工具包綁定特定硬體,不是通用的 MCU 方案。** 它需要
-NuMaker-M55M1(Cortex-M55 + Ethos-U55-256)、Keil MDK 5 + AC6、Nuvoton 的 BSP 和
-Nu-Link 燒錄器、以及 HM1055 攝影機模組。板端那一段沒有任何部分可以轉移到別的 MCU。
+## 硬體與軟體
 
-## 這次交付的三個模型
-
-| 任務 | 模型資料夾 |
-|---|---|
-| 物件偵測(COCO 80 類) | `models/detect_320` |
-| 實例分割(COCO 80 類) | `models/seg_coco_320` |
-| 頭髮分割 | `models/seg_hair_320` |
-
-三個都已經用 Vela 編好、上板驗過,可以直接燒。
-**準度、板上端到端時間、Flash 和 SRAM 的總表在 `board/HANDOFF_BOARD.md` 第 7 節。**
-
-## 兩條路線
-
-| | 什麼時候用 | 從哪開始 |
-|---|---|---|
-| **路線 A:COCO,直接剪** | 你要的就是 COCO 的 80 類 | 官方 `yolo26n.pt` → 剪 → 微調 → 見 `detect/HANDOVER_ROUTE_A.md` |
-| **路線 B:自訂資料集** | 你有自己的資料 | 🔴 **要先在原尺寸訓練完一個 root,才能開始剪** → 見 `seg/HANDOVER_ROUTE_B.md` |
-
-**路線 B 不是路線 A 加一步。** 剪枝是對你的 root 做減法,所以 root 換了,
-剪出來的架構就不一樣。那不是 bug,細節寫在路線 B 的文件裡。
+- NuMaker-M55M1（Cortex-M55 + Ethos-U55-256）、HM1055 攝影機模組、Nu-Link
+- 訓練／匯出：Linux、NVIDIA GPU、conda
+- 板端：Windows、Keil MDK 5.43a + AC6 6.24、M55M1BSP V3.01.004（見 [`board/README.md`](board/README.md)）
 
 ## 目錄
 
 | | |
 |---|---|
-| `models/` | 三個已經編好、上板驗過的模型 |
-| `board/` | 模型資料夾 → Keil 專案 → 燒錄 → 從 UART 看結果。入口是 `board/HANDOFF_BOARD.md` |
-| `detect/` | 偵測的剪枝與匯出(路線 A) |
-| `seg/` | 分割的訓練、剪枝與匯出(路線 B) |
+| `models/` | 已編譯、上板驗證過的三個模型 |
+| `detect/` | 偵測：訓練、剪枝、微調、匯出、評估 |
+| `seg/` | 實例分割：同上 |
+| `tools/` | `find_ratio.py`（找放得進板子的剪枝比例）、`make_manifest.py`（產生模型資料夾） |
+| `board/` | 模型資料夾 → Keil 專案 → 燒錄 → UART 結果 |
+| `envs/` | 三個 conda 環境的套件版本 |
 
-## 搬動或重組檔案之前
+## 安裝
 
-有兩件事一旦弄壞**不會報錯**,要等到用的時候才發現:
+需要三個環境（套件版本互斥，不能合併）：
 
-1. **`models/`、`seg/scripts/eval_seg_int8.py`、`detect/scripts/eval_tflite.py` 的相對位置要維持。**
-   `board/tools/parity_check.py` 會從模型資料夾往上兩層,自動找這兩支腳本當作 PC 端的參考實作。
-   搬動之後要用 `--reference <檔案>` 自己指定。
-   同理,`board/tests/host/compare_reference.py` 是 `parity_check.py` 會載入的,不要刪。
-2. **`models/` 底下的檔案要逐位元組保持原樣。** `gen_project.py` 會逐檔比對 `manifest.json` 裡的 md5,
-   所以根目錄的 `.gitattributes`(`models/** -text`、`*.tflite binary`)不要刪,
-   也不要對 `models/` 做換行轉換。細節見 `board/HANDOFF_BOARD.md` 第 9 節第 2 條。
+```bash
+conda create -n yolo26_prune  python=3.10 -y && conda run -n yolo26_prune  pip install -r envs/train.txt
+conda create -n yolo26_export python=3.10 -y && conda run -n yolo26_export pip install -r envs/export.txt
+conda create -n yolo26_vela   python=3.10 -y && conda run -n yolo26_vela   pip install -r envs/vela.txt
+
+export YOLO26_EXPORT_BIN=$(conda info --base)/envs/yolo26_export/bin
+export YOLO26_VELA_BIN=$(conda info --base)/envs/yolo26_vela/bin
+conda activate yolo26_prune
+```
+
+以下指令都在 `yolo26_prune` 環境執行。
+
+## 流程
+
+| 步驟 | 路線 A：COCO，從官方權重開始 | 路線 B：自己的資料集 |
+|---|---|---|
+| 1 | — | 在自己的資料上訓練（`train.py`） |
+| 2 | 找剪枝比例（`tools/find_ratio.py`） | 同左 |
+| 3 | 微調（`finetune.py`） | 同左 |
+| 4 | 匯出 INT8 + Vela（`export_tflite.sh`） | 同左 |
+| 5 | 評估 INT8 準度 | 同左 |
+| 6 | 產生模型資料夾（`tools/make_manifest.py`） | 同左 |
+| 7 | 產生 Keil 專案、燒錄（`board/`） | 同左 |
+
+完整指令：偵測見 [`detect/README.md`](detect/README.md)，分割見 [`seg/README.md`](seg/README.md)，板端見 [`board/README.md`](board/README.md)。
+
+## 已交付的模型
+
+| 任務 | 資料夾 | 準度（INT8） | 板上端到端 | 模型檔 | Vela SRAM |
+|---|---|---|---|---|---|
+| 物件偵測（COCO 80 類） | `models/detect_320` | 25.4 mAP50-95 | 63.4 ms | 1.67 MB | 0.75 MB |
+| 實例分割（COCO 80 類） | `models/seg_coco_320` | 16.4 mask mAP | 63.9 + 9.2·N + 0.0009·A ms | 1.70 MB | 0.65 MB |
+| 頭髮分割 | `models/seg_hair_320` | 87.3 mask IoU | 64.2 + 9.2·N + 0.0009·A ms | 1.50 MB | 0.62 MB |
+
+輸入 320×320。N = 偵測到的物體數，A = 這些框在 320×240 畫面上的總面積（像素）。
+
+## 注意
+
+- `models/` 底下的檔案不可修改（`gen_project.py` 會比對 md5）。根目錄的 `.gitattributes` 不要刪。
+- `board/tools/parity_check.py` 依相對位置找 `detect/scripts/eval_tflite.py` 和 `seg/scripts/eval_seg_int8.py`，搬動目錄後要用 `--reference` 指定。

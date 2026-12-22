@@ -14,13 +14,8 @@ CALIB="${2:?missing calibration .npy}"
 OUT="${3:-runs/export/$(basename "${ONNX%.onnx}")}"
 EXTRA="${4:-}"
 
-# Two separate environments are mandatory, not a preference: vela 3.10 pins
-# flatbuffers==23.5.26 while TF 2.17 needs >=24.3.25, and vela raises OverflowError under
-# numpy 2.  Point these at your own envs.
-: "${SEG_EXPORT_BIN:?set SEG_EXPORT_BIN to the bin/ of the onnx2tf env (TF 2.17, numpy<2)}"
-: "${SEG_VELA_BIN:?set SEG_VELA_BIN to the bin/ of the vela env (vela 3.10, numpy<2)}"
-E="$SEG_EXPORT_BIN"
-V="$SEG_VELA_BIN"
+E="${YOLO26_EXPORT_BIN:?set YOLO26_EXPORT_BIN to the bin/ of the yolo26_export env}"
+V="${YOLO26_VELA_BIN:?set YOLO26_VELA_BIN to the bin/ of the yolo26_vela env}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 mkdir -p "$OUT"
@@ -32,15 +27,14 @@ echo "== onnx -> int8 tflite =="
 
 echo
 echo "== vela =="
-# Vela only reads configs that live under its own config_files/ tree, so install ours.
-# NOTE: this ini carries the SEGMENTATION arena budget (1.5 MiB), not detection's 1 MiB.
-VCFG="$(dirname "$V")/lib/python3.10/site-packages/ethosu/config_files/NuvotonSeg"
-mkdir -p "$VCFG" && cp "$HERE/../configs/vela_m55m1.ini" "$VCFG/vela.ini"
+# Vela reads --config as a plain file only when the path is absolute.
+CFG="$(cd "$HERE/../configs" && pwd)/vela_m55m1.ini"
+[ -f "$CFG" ] || { echo "missing vela config: $CFG" >&2; exit 1; }
 
 "$V/vela" "$TFL" \
   --accelerator-config=ethos-u55-256 \
   --optimise Size \
-  --config NuvotonSeg/vela.ini \
+  --config "$CFG" \
   --memory-mode=Shared_Sram \
   --system-config=Ethos_U55_High_End_Embedded \
   --output-dir="$OUT/vela" 2>&1 | tee "$OUT/vela.log"

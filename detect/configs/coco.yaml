@@ -1,5 +1,5 @@
-# COCO 2017 — local copy, labels + cache already built
-path: /CHANGE/ME/coco  # 必填:指到你的資料集根目錄
+# COCO 2017 (labels in YOLO format, polygons; works for detection and segmentation)
+path: /CHANGE/ME/coco  # set to your COCO root (contains images/, labels/, train2017.txt, val2017.txt)
 train: train2017.txt
 val: val2017.txt
 test: test-dev2017.txt

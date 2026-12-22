@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Score a 6-output INT8 TFLite YOLO26 model on COCO val2017.
+"""Score a 6-output INT8 TFLite YOLO26 model (COCO val2017, or your own YOLO-format labels).
 
 Runs in the EXPORT env (needs the TFLite interpreter).
 
@@ -79,11 +79,39 @@ def nms(boxes, scores, iou_thr):
     return np.asarray(keep, dtype=int)
 
 
+def yolo_labels(path: Path, img_id: int, w: int, h: int, start_id: int) -> list[dict]:
+    """COCO annotations from one YOLO label file (box rows or polygon rows)."""
+    annos = []
+    if not path.exists():
+        return annos
+    for line in path.read_text().splitlines():
+        v = line.split()
+        if len(v) < 5:
+            continue
+        c, xy = int(v[0]), np.array(v[1:], dtype=np.float64)
+        if len(xy) == 4:
+            cx, cy, bw, bh = xy
+            x1, y1 = cx - bw / 2, cy - bh / 2
+        else:
+            pts = xy.reshape(-1, 2)
+            x1, y1 = pts.min(0)
+            bw, bh = pts.max(0) - pts.min(0)
+        box = [x1 * w, y1 * h, bw * w, bh * h]
+        annos.append({"id": start_id + len(annos) + 1, "image_id": img_id, "category_id": c + 1,
+                      "bbox": [round(float(x), 3) for x in box],
+                      "area": float(box[2] * box[3]), "iscrowd": 0})
+    return annos
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tflite", required=True)
     ap.add_argument("--img-dir", required=True, help="驗證影像的目錄(必填)")
-    ap.add_argument("--val-list", required=True, help="驗證影像清單,一行一個路徑(必填)")
+    ap.add_argument("--val-list", default=None,
+                    help="image list, one path per line (default: every image in --img-dir)")
+    ap.add_argument("--label-dir", default=None,
+                    help="YOLO-format labels of your own dataset.  Also writes <out>_gt.json, "
+                         "the COCO-format ground truth to score against")
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--nc", type=int, default=80,
                     help="number of classes, used to IDENTIFY the class tensors by their "
@@ -171,13 +199,17 @@ def main():
         for d in ds:
             print(f"  {tag} {tuple(d['shape'])} scale={d['quantization'][0]:.6g} zp={d['quantization'][1]}")
 
-    files = [l.strip() for l in Path(args.val_list).read_text().splitlines() if l.strip()]
-    files = [str(Path(args.img_dir) / Path(f).name) for f in files]
+    if args.val_list:
+        files = [l.strip() for l in Path(args.val_list).read_text().splitlines() if l.strip()]
+        files = [str(Path(args.img_dir) / Path(f).name) for f in files]
+    else:
+        files = sorted(str(f) for f in Path(args.img_dir).iterdir()
+                       if f.suffix.lower() in (".jpg", ".jpeg", ".png", ".bmp"))
     if args.limit:
         files = files[: args.limit]
     anchors = anchors_for(args.imgsz)
 
-    results = []
+    results, gt_images, gt_annos = [], [], []
     pert_rng = np.random.default_rng(args.perturb_seed)
     pert_pool = np.repeat(
         [int(t.split("x")[0]) for t in args.perturb_hist.split(",")],
@@ -261,9 +293,14 @@ def main():
         boxes[:, [0, 2]] = boxes[:, [0, 2]].clip(0, w0)
         boxes[:, [1, 3]] = boxes[:, [1, 3]].clip(0, h0)
 
-        img_id = int(Path(f).stem)
+        img_id = n if args.label_dir else int(Path(f).stem)
+        if args.label_dir:
+            gt_images.append({"id": n, "file_name": Path(f).name, "width": w0, "height": h0})
+            gt_annos.extend(yolo_labels(Path(args.label_dir) / f"{Path(f).stem}.txt",
+                                        n, w0, h0, len(gt_annos)))
         for (x1, y1, x2, y2), sc, cl in zip(boxes, scores, clss):
-            results.append({"image_id": img_id, "category_id": COCO91[int(cl)],
+            cat = int(cl) + 1 if args.label_dir else COCO91[int(cl)]
+            results.append({"image_id": img_id, "category_id": cat,
                             "bbox": [round(float(x1), 3), round(float(y1), 3),
                                      round(float(x2 - x1), 3), round(float(y2 - y1), 3)],
                             "score": round(float(sc), 5)})
@@ -272,6 +309,12 @@ def main():
 
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(results))
+    if args.label_dir:
+        gt = Path(args.out).with_name(Path(args.out).stem + "_gt.json")
+        gt.write_text(json.dumps({
+            "images": gt_images, "annotations": gt_annos,
+            "categories": [{"id": c + 1, "name": str(c)} for c in range(nc)]}))
+        print(f"wrote {gt}  (ground truth from {args.label_dir})")
     print(f"wrote {args.out}  ({len(results)} detections over {len(files)} images)")
 
 
