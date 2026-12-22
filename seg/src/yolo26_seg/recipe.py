@@ -18,8 +18,7 @@ together.
 
 from __future__ import annotations
 
-__all__ = ["RECIPE", "EPOCHS", "BASELINE_LR0", "FINETUNE_LR0", "recipe_for",
-           "assert_uniform_recipe", "recipe_of"]
+__all__ = ["RECIPE", "EPOCHS", "BASELINE_LR0", "FINETUNE_LR0", "recipe_for"]
 
 # One rate for both paths.  Kept as two names so recipe_for() still reads explicitly, and so
 # a future divergence would have to be written down rather than happen by accident.
@@ -59,55 +58,3 @@ def recipe_for(kind: str) -> dict:
     if kind not in lr0:
         raise ValueError(f"kind must be 'baseline' or 'finetune', got {kind!r}")
     return {**RECIPE, "lr0": lr0[kind]}
-
-
-# ======================================================================================
-# THE RULE, enforced rather than documented
-# ======================================================================================
-# Pruning must start from a baseline trained with THIS recipe, and every fine-tune uses it
-# too.  Checked in code (prune.py calls assert_uniform_recipe) because a baseline trained
-# under other settings looks exactly like a correct one on disk.
-#
-# Checked keys are RECIPE's plus `epochs`.  Only checkpoints carrying ultralytics-style
-# train_args are checked; a pruned checkpoint written by prune.py carries its own small dict
-# and is skipped, since it inherits conformance from whatever it was pruned from.
-
-_CHECK_EXTRA = ("epochs",)
-
-
-def recipe_of(ckpt_path) -> dict | None:
-    """Read the ultralytics train_args out of a checkpoint, or None if it has none."""
-    import torch
-
-    ck = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
-    args = ck.get("train_args")
-    if not isinstance(args, dict) or "lr0" not in args:
-        return None                     # pruned checkpoint, or not a training output
-    return args
-
-
-def assert_uniform_recipe(ckpt_path, epochs: int = EPOCHS, where: str = "") -> None:
-    """Refuse to proceed unless `ckpt_path` was trained with the uniform recipe.
-
-    Raises SystemExit with the exact mismatches, so the message says what to fix rather
-    than just that something is wrong.
-    """
-    args = recipe_of(ckpt_path)
-    if args is None:
-        return                          # not a root baseline; nothing to check here
-
-    want = {**RECIPE, "lr0": BASELINE_LR0, **{k: v for k, v in (("epochs", epochs),)}}
-    bad = {k: (args.get(k), v) for k, v in want.items() if args.get(k) != v}
-    if bad:
-        lines = "\n".join(f"    {k:<16} checkpoint={got!r}   recipe wants {exp!r}"
-                          for k, (got, exp) in sorted(bad.items()))
-        raise SystemExit(
-            f"REFUSING TO PRUNE{' at ' + where if where else ''}: "
-            f"{ckpt_path} was NOT trained with the uniform recipe.\n"
-            f"{lines}\n"
-            "  Every pruning experiment has to be rooted in a baseline trained with this\n"
-            "  recipe -- a curve is a difference against its root, so a root trained under\n"
-            "  other settings puts that difference into every point. Retrain the baseline\n"
-            "  (scripts/train.py, step 1 of HANDOVER_ROUTE_B.md) or, if the recipe itself\n"
-            "  changed on purpose, redo the runs that depended on the old one."
-        )

@@ -4,9 +4,7 @@ from .recipe import (
     EPOCHS,
     FINETUNE_LR0,
     RECIPE,
-    assert_uniform_recipe,
     recipe_for,
-    recipe_of,
 )
 from .activations import count_activations, swap_silu_to, swap_silu_to_relu6
 from .modules import count_v2, replace_attention_v2, replace_with_v2
@@ -24,7 +22,6 @@ from .trainer import ActSwapTrainer, PrunedSegmentationTrainer
 __all__ = [
     "require_free_disk",
     "RECIPE", "EPOCHS", "recipe_for", "BASELINE_LR0", "FINETUNE_LR0",
-    "assert_uniform_recipe", "recipe_of",
     "count_activations", "swap_silu_to", "swap_silu_to_relu6",
     "replace_with_v2", "replace_attention_v2", "count_v2",
     "build_ignored_layers", "build_pruner", "layer_widths", "accumulate_detection_grads",

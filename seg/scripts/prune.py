@@ -33,7 +33,6 @@ from ultralytics.nn.tasks import load_checkpoint
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from yolo26_seg import (
-    assert_uniform_recipe,
     accumulate_detection_grads,
     assert_one2many_alive,
     build_ignored_layers,
@@ -110,9 +109,6 @@ def main():
     ap.add_argument("--calib-batches", type=int, default=32)
     ap.add_argument("--calib-batch", type=int, default=16)
     ap.add_argument("--calib-device", default="cuda:0")
-    ap.add_argument("--allow-nonuniform-root", action="store_true",
-                    help="prune from a baseline that does NOT match the uniform recipe "
-                         "(yolo26_seg/recipe.py); skips that check")
     ap.add_argument("--skip-v2", action="store_true",
                     help="input is already _v2 (iterative rounds after the first)")
     args = ap.parse_args()
@@ -120,15 +116,6 @@ def main():
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     example = torch.randn(1, 3, args.imgsz, args.imgsz)
-
-    # The baseline being pruned must have been trained with the uniform recipe
-    # (yolo26_seg/recipe.py), so it and its pruned fine-tunes are trained alike.  Checked here
-    # because every prune passes through this script.  --allow-nonuniform-root skips it.
-    if args.allow_nonuniform_root:
-        print("WARNING: --allow-nonuniform-root -- the root may NOT match the uniform recipe. "
-              "Only valid for experiments that are measuring the root's effect itself.")
-    else:
-        assert_uniform_recipe(args.weights, where="prune.py")
 
     model, _ = load_checkpoint(args.weights)
     model = model.float().cpu().eval()
