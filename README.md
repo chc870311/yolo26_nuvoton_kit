@@ -65,3 +65,9 @@ conda activate yolo26_prune
 
 - `models/` 底下的檔案不可修改（`gen_project.py` 會比對 md5）。根目錄的 `.gitattributes` 不要刪。
 - `board/tools/parity_check.py` 依相對位置找 `detect/scripts/eval_tflite.py` 和 `seg/scripts/eval_seg_int8.py`，搬動目錄後要用 `--reference` 指定。
+
+## 授權
+
+- 本 repo 以 [AGPL-3.0](LICENSE) 授權（與所使用的 Ultralytics 相同）。
+- `board/firmware/vendor/nuvoton/` 為 Nuvoton 範例程式，依其 [Apache-2.0](board/firmware/vendor/nuvoton/LICENSE.txt) 授權。
+- `models/detect_320`、`models/seg_coco_320` 以 COCO 2017 訓練；COCO 標註為 CC BY 4.0。
