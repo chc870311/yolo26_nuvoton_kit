@@ -71,3 +71,4 @@ conda activate yolo26_prune
 - 本 repo 以 [AGPL-3.0](LICENSE) 授權（與所使用的 Ultralytics 相同）。
 - `board/firmware/vendor/nuvoton/` 為 Nuvoton 範例程式，依其 [Apache-2.0](board/firmware/vendor/nuvoton/LICENSE.txt) 授權。
 - `models/detect_320`、`models/seg_coco_320` 以 COCO 2017 訓練；COCO 標註為 CC BY 4.0。
+- `models/seg_hair_320` 以 Roboflow Universe 的 [hair](https://universe.roboflow.com/hair-model/hair-2pjwo) 資料集（v1，2023-05-06，Roboflow 使用者提供）訓練，資料集授權為 CC BY 4.0。
