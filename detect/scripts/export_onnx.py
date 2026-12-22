@@ -1,23 +1,13 @@
 #!/usr/bin/env python
-"""Export a YOLO26 checkpoint to ONNX with SIX separate raw outputs.
+"""Export a YOLO26 checkpoint to ONNX with six separate raw outputs.
 
-Deliberately does not use ultralytics' ``Exporter``.  ``Exporter.__call__`` runs
-``model.fuse(imgsz=...)`` unconditionally and then rebinds ``Detect.export``/``format``,
-which pulls in decode logic we want gone.  Driving the three steps ourselves keeps the
-order explicit:
+    python scripts/export_onnx.py --weights model.pt --imgsz 320 --v2
 
-  1. drop one2one     -> ``Detect.end2end`` becomes False, so ``BaseModel.fuse()`` skips
-                         ``Detect.fuse()`` and cv2/cv3 survive
-  2. fuse Conv+BN     -> still wanted; folding BN into the conv is what makes INT8 sane
-  3. torch.onnx.export with our 6-output forward and explicit output names
+Steps: drop the one2one head, fuse Conv+BN, export with the 6-output forward, then verify
+the graph against PyTorch. Output layout expected by the on-device post-processing:
 
-Output layout (this is the contract the M55 postprocessor must match):
-
-    outputs[0..2]  box  P3,P4,P5   (1, H*W, 4*reg_max)   raw ltrb distances, STRIDE UNITS
-    outputs[3..5]  cls  P3,P4,P5   (1, H*W, nc)          raw logits, NO sigmoid
-
-For YOLO26 ``reg_max == 1``, so the box tensor is 4 channels of direct regression -- there
-is NO 16-bin DFL softmax to undo, unlike the YOLOv8 reference postprocessor.
+    outputs[0..2]  box  P3,P4,P5   (1, H*W, 4)    raw ltrb distances in stride units
+    outputs[3..5]  cls  P3,P4,P5   (1, H*W, nc)   raw logits, no sigmoid
 """
 
 from __future__ import annotations
@@ -26,9 +16,7 @@ import argparse
 import sys
 from pathlib import Path
 
-# Import yolo26_prune from this repo's src/, like prune.py / finetune.py / evaluate.py do.
-# Without this line the import relies on whatever the conda env has installed, so it fails
-# with ModuleNotFoundError on a fresh env, or silently loads a different copy of the package.
+# Import yolo26_prune from this repo's src/ rather than from any installed copy.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import torch
@@ -42,25 +30,23 @@ def main():
     ap.add_argument("--weights", default="yolo26n.pt")
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--out", default=None)
-    # 14, not 13: ONNX only gained a single HardSwish operator at 14.  At 13 torch SILENTLY
-    # decomposes it into Add/Clip/Mul/Div -- exports fine, runs fine, but one NPU operator
-    # becomes four nodes.  Do not pass --opset 13 for a HardSwish model.
+    # Opset 14 or later keeps HardSwish as one operator; older opsets split it into four.
     ap.add_argument("--opset", type=int, default=14)
     ap.add_argument("--no-simplify", action="store_true")
     ap.add_argument("--v2", action="store_true",
                     help="apply the split-free _v2 transform first (what a pruned model already has)")
     ap.add_argument("--single-output", action="store_true",
-                    help="export the STOCK concatenated head (1, nc+4, anchors) instead of the "
-                         "6 separate raw outputs -- for comparison only; the board firmware "
-                         "expects the 6 separate outputs")
+                    help="export the stock concatenated head (1, nc+4, anchors) instead of the "
+                         "6 separate raw outputs; for comparison only")
     ap.add_argument("--no-tf-wrapper", action="store_true",
                     help="single-output only: skip ultralytics' grid-size box normalization")
     ap.add_argument("--keep-attn-split", action="store_true",
-                    help="leave Attention's qkv split in place (produces FlexSplitV; TFLite INT8 "
-                         "conversion will then fail -- for diagnosis only)")
+                    help="leave Attention's qkv split in place (INT8 TFLite conversion will fail; "
+                         "for diagnosis only)")
     args = ap.parse_args()
 
     out = Path(args.out or Path(args.weights).with_suffix("").name + f"_sep{args.imgsz}.onnx")
+    out.parent.mkdir(parents=True, exist_ok=True)
 
     model, _ = load_checkpoint(args.weights)
     model = model.float().cpu().eval()
@@ -71,8 +57,8 @@ def main():
         print(f"_v2 transform: {replace_with_v2(model)}")
 
     if not args.keep_attn_split:
-        # Attention's qkv.split() lowers to FlexSplitV, which TFLite-Micro (and therefore
-        # Ethos-U) cannot run.  Expanding qkv into three convs is weight-preserving.
+        # qkv.split() becomes FlexSplitV, which TFLite Micro cannot run; replace it with
+        # three equivalent convs.
         from yolo26_prune import replace_attention_v2
         print(f"attention: {replace_attention_v2(model)} x Attention -> Attention_v2")
 
@@ -81,24 +67,12 @@ def main():
     print(f"nc={nc}  reg_max={reg_max}  strides={strides}")
 
     if args.single_output:
-        # Stock ultralytics export path: _inference() concatenates decoded boxes with
-        # sigmoid'd class scores into one tensor.  end2end must be off or the head runs
-        # topk/gather; format='tflite' additionally enables ultralytics' grid-size
-        # normalization of the box branch (issue #7371), which is their own mitigation for
-        # the shared-scale problem.
+        # Stock ultralytics head: decoded boxes and sigmoid class scores in one tensor.
         det._end2end = False
         det.export = True
         det.format = "tflite"
         if not args.no_tf_wrapper:
-            # THIS IS THE PART THAT MATTERS.  ultralytics does not normalize inside
-            # Detect._get_decode_boxes any more -- for TF-family exports, exporter.py calls
-            # utils.export.tensorflow.tf_wrapper(), which monkey-patches that method with a
-            # version that divides the box branch by the grid size:
-            #     norm = self.strides / (self.stride[0] * grid_size)
-            #     dbox = decode_bboxes(dfl(boxes) * norm, anchors * norm[:, :2])
-            # Without it the tensor carries PIXEL coordinates (0..~430) next to
-            # probabilities (0..1); with it both land in ~[0,1], as in ultralytics' own
-            # TFLite export.
+            # Normalize boxes by grid size, as ultralytics' own TFLite export does.
             from ultralytics.utils.export.tensorflow import tf_wrapper
             tf_wrapper(model)
             print("applied tf_wrapper (grid-size box normalization) -- the real TFLite path")
@@ -146,14 +120,12 @@ def main():
         except ImportError:
             print("onnxsim not installed; skipping simplify")
 
-    # ---- verify the exported graph numerically and structurally -------------------
+    # Verify the exported graph structurally and numerically.
     import onnx
     g = onnx.load(str(out))
     ops = sorted({n.op_type for n in g.graph.node})
     print(f"\nONNX ops ({len(ops)}): {', '.join(ops)}")
-    # The decode/NMS tail must be gone.  Softmax is NOT on this list: YOLO26 keeps
-    # attention in C2PSA (layer 10) and the attn-C3k2 (layer 22), so two Softmax nodes
-    # are expected and are unrelated to DFL (reg_max=1 -> DFL is Identity).
+    # The decode/NMS tail must be gone. Softmax is expected: it comes from attention.
     tail_ops = set() if args.single_output else {"TopK", "NonMaxSuppression", "GatherND", "Mod", "ArgMax"}
     hit = tail_ops & set(ops)
     print(f"decode/NMS tail ops present: {sorted(hit) if hit else 'none  <-- good'}")
@@ -176,18 +148,13 @@ def main():
         import onnxruntime as ort
         sess = ort.InferenceSession(str(out), providers=["CPUExecutionProvider"])
         got = sess.run(None, {"images": dummy.numpy()})
-        # Relative, not absolute: the separate outputs are raw logits (order ~1) while a
-        # single-output export carries decoded coordinates (order ~1e2), so one absolute
-        # threshold cannot serve both.
+        # Relative error, because output magnitudes differ between the two export modes.
         errs = []
         for a, b in zip(ref, got):
             a = a.detach().numpy()
             errs.append(float(np.abs(a - b).max() / max(np.abs(a).max(), 1e-9)))
         print(f"max relative |torch - onnx| per output: {['%.2e' % e for e in errs]}")
-        # 1e-3, not 1e-4: ordinary FP32 reassociation noise (ONNX is free to reorder the
-        # accumulations inside a conv) reaches about 1e-4.  A real divergence (a wrong op, a
-        # broken _v2 transform, a mis-transposed weight) shows up orders of magnitude above
-        # that, so 1e-3 still catches it while leaving room for the noise floor.
+        # Tolerance allows for FP32 reordering noise in ONNX Runtime.
         assert max(errs) < 1e-3, (
             f"ONNX output diverges from PyTorch: {['%.2e' % e for e in errs]}"
         )

@@ -1,11 +1,9 @@
 """Load a models/<name>/ directory (manifest.json + model files) and turn it into one checked spec.
 
-The detect and segment manifests follow one protocol but still differ in
-detail -- detect writes `order`/`role`/`stride`, segment writes `idx`/`meaning`; detect
-says task "detection", hair-segment has no `task` at all, COCO-segment says "instance
-segmentation".  Everything is normalised here, and every number the firmware will hardcode
-is cross-checked against the .tflite flatbuffer, so the generated table cannot drift from
-the file that is actually flashed.
+Detect and segment manifests use slightly different keys (`order`/`role`/`stride` vs
+`idx`/`meaning`, and `task` may be missing or worded differently); they are normalised here.
+Every number the firmware will hardcode is cross-checked against the .tflite flatbuffer, so
+the generated table always matches the file that is flashed.
 """
 
 from __future__ import annotations
@@ -162,7 +160,7 @@ def _split_head(outs: list[OutSpec], mo: list[dict], m: dict, in_w: int, in_h: i
     nc = clss[0].shape[-1]
     if concat:
         # one tensor per branch: split it at the level boundaries (P3, P4, P5 in that order,
-        # as ultralytics concatenates them and postprocess_reference.py splits them)
+        # as ultralytics concatenates them)
         b, c = boxes[0], clss[0]
         k = coefs[0] if is_seg else None
         n = anchors(b)
@@ -208,8 +206,7 @@ def _split_head(outs: list[OutSpec], mo: list[dict], m: dict, in_w: int, in_h: i
 def _decoded_head(o: OutSpec, m: dict, in_w: int, in_h: int):
     """Stock ultralytics single-output detect head: [1, 4+nc, anchors], channel-major; rows 0-3
     are the DECODED box (cx, cy, w, h) normalised to the input size, rows 4.. the class scores
-    after sigmoid, all sharing one (scale, zp).  Not the project's head -- accepted so its
-    speed can be measured on the board.  Returns (task, num_classes, levels, proto)."""
+    after sigmoid, all sharing one (scale, zp).  Returns (task, num_classes, levels, proto)."""
     if len(o.shape) != 3 or o.shape[0] != 1 or o.shape[1] < 5:
         raise DeployError(f"single output {o.shape}: expected [1, 4+nc, anchors]")
     nc = o.shape[1] - 4

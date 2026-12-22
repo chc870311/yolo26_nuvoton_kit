@@ -1,10 +1,8 @@
 #!/bin/bash
 # ONNX -> full-INT8 TFLite -> Vela .tflite for Ethos-U55-256 on Nuvoton M55M1.
 #
-# Three envs are involved and they cannot be merged:
-#   yolo26_prune  torch / ultralytics / torch-pruning        numpy 2.x
-#   yolo26_export tensorflow 2.17 + tf_keras + onnx2tf       numpy <2, flatbuffers >=24
-#   yolo26_vela   ethos-u-vela 3.10.0                        pins flatbuffers ==23.5.26
+# Needs two Python environments: YOLO26_EXPORT_BIN (tensorflow + onnx2tf) and
+# YOLO26_VELA_BIN (ethos-u-vela), which have conflicting dependencies.
 #
 # usage: export_tflite.sh <model.onnx> <calib.npy> [outdir] [--per-tensor]
 set -euo pipefail
@@ -22,17 +20,12 @@ mkdir -p "$OUT"
 TFL="$OUT/$(basename "${ONNX%.onnx}")_full_integer_quant.tflite"
 
 echo "== onnx -> int8 tflite =="
-# NOT `onnx2tf -oiqt`: its INT8 path reloads a SavedModel it refuses to write for graphs
-# containing GroupConvolution, and YOLO26 has depthwise convs in Detect.cv3 and
-# Attention.pe.  We take the Keras model onnx2tf returns and quantize it ourselves.
 "$E/python" "$HERE/onnx_to_int8_tflite.py" \
   --onnx "$ONNX" --calib "$CALIB" --out "$TFL" $EXTRA
 
 echo
 echo "== vela =="
-# Vela resolves a RELATIVE --config under its own config_files/ tree (a ./ prefix does not
-# escape it); only an absolute path is read as a plain file.  So pass ours by absolute path
-# and copy nothing into the vela env.
+# Vela resolves a relative --config inside its own install, so pass an absolute path.
 CFG="$(cd "$HERE/../configs" && pwd)/vela_m55m1.ini"
 [ -f "$CFG" ] || { echo "missing vela config: $CFG" >&2; exit 1; }
 

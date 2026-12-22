@@ -34,16 +34,14 @@ from deploytool.manifest import DeployError, load
 
 TOOL_ROOT = Path(__file__).resolve().parent
 FW = TOOL_ROOT / "firmware"
-# generated projects + their board_runs/: next to the three repos, not inside the BSP
+# generated projects and their board_runs/ go one level above this folder, not inside the BSP
 BUILDS = TOOL_ROOT.parent / "builds"
 
 FLASH_KIB = 2048                 # internal Flash, no external module
 SRAM01_KIB = 1024                # SRAM0/1: arena + candidates + mask buffer (NPU-reachable)
 SRAM2_KIB = 320                  # camera frame buffers
 SRAM01_RESERVED_KIB = 64         # NMS candidates + mask probabilities + non-cacheable
-CODE_ESTIMATE_KIB = 128          # firmware without the model: measured 102-103 KiB with
-                                 # tools/check_map.py (Keil 5.43a / AC6 6.24, BSP 3.01.004,
-                                 # all six models, 2026-10-14; ~110 KiB with --display) + margin
+CODE_ESTIMATE_KIB = 128          # firmware without the model, plus margin (check with tools/check_map.py)
 
 
 def _tool_commit() -> str:
@@ -77,11 +75,11 @@ def main(argv=None) -> int:
     ap.add_argument("--force", action="store_true", help="replace an existing generated project")
     ap.add_argument("--labels", help="text file, one class name per line")
     ap.add_argument("--conf", type=float, default=0.25, help="score threshold (default 0.25)")
-    ap.add_argument("--iou", type=float, default=0.7, help="NMS IoU threshold (default 0.7, as the PC references)")
+    ap.add_argument("--iou", type=float, default=0.7, help="NMS IoU threshold (default 0.7, same as the PC reference implementation)")
     ap.add_argument("--max-det", type=int, help="detections kept (default: detect 100, segment 32)")
     ap.add_argument("--max-candidates", type=int, default=512, help="pre-NMS candidate buffer")
     ap.add_argument("--nms", choices=["auto", "class", "agnostic"], default="auto",
-                    help="auto = what the task's PC reference does (detect: per class, segment: agnostic)")
+                    help="auto = per class, as the PC reference implementation (agnostic for one-class segment models)")
     ap.add_argument("--arena-kib", type=int, help="tensor arena size (default: vela SRAM + 25%%)")
     ap.add_argument("--camera", type=_parse_camera, default=(320, 240), help="camera frame WxH (default 320x240)")
     ap.add_argument("--no-camera", action="store_true", help="grey test frame instead of the sensor (timing only)")
@@ -106,7 +104,7 @@ def main(argv=None) -> int:
     ap.add_argument("--op-profile", action="store_true",
                     help="time every operator (CPU kernels and ethos-u) and print it with each [perf] line")
     ap.add_argument("--parity-rx", action="store_true",
-                    help="parity server: no camera; tools/parity_check.py sends frames over the UART "
+                    help="parity mode: no camera; tools/parity_check.py sends frames over the UART "
                          "(one flash per model, any number of images)")
     ap.add_argument("--test-frame", help="parity build: raw RGB565 little-endian frame (camera WxH) used "
                                          "instead of the sensor; written by tools/parity_check.py")
@@ -180,9 +178,8 @@ def _run(a) -> int:
                           f"= {cam_w * cam_h * 2}")
 
     seg = dep.task == "segment"
-    # auto: per-class, as the servers' accuracy_pc scripts do (eval_tflite.py, and for COCO-seg
-    # eval_seg_coco_int8.py); class-agnostic only for one-class segment models, where it is the
-    # same thing and postprocess_reference.py / eval_seg_int8.py (hair) spell it that way
+    # auto: per-class NMS, as in the PC reference implementation; one-class segment models use
+    # class-agnostic NMS, which gives the same result
     agnostic = (seg and dep.num_classes == 1) if a.nms == "auto" else (a.nms == "agnostic")
     cfg = codegen.FirmwareConfig(
         project_name=name, conf=a.conf, iou=a.iou,

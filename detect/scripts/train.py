@@ -1,7 +1,9 @@
 #!/usr/bin/env python
-"""Train yolo26n on your own detection dataset (route B, step 1).
+"""Train yolo26n on your own detection dataset.
 
-The result (runs/train/<name>/weights/best.pt) is the model you prune with prune.py.
+    python scripts/train.py --data data.yaml --name mymodel
+
+The result (runs/train/<name>/weights/best.pt) is the model to prune with prune.py.
 """
 
 from __future__ import annotations

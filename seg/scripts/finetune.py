@@ -1,17 +1,8 @@
 #!/usr/bin/env python
-"""Fine-tune a pruned (or plain) YOLO26-seg checkpoint.
+"""Fine-tune a pruned (or plain) YOLO26-seg checkpoint.  Checkpoints are saved in FP32.
 
-Copied from detect/scripts/finetune.py.
-
-Drives ``PrunedSegmentationTrainer`` directly rather than going through ``YOLO(...).train()``:
-the wrapper loads the checkpoint on construction and again after training, and silently
-merges the checkpoint's stored ``imgsz``/``data`` into your overrides.  With a pruned model
-every extra unpickle is another chance to fail, and a silently-substituted imgsz would
-train at a resolution you did not ask for.
-
-Everything the trainer writes (``best.pt``, ``results.csv``, plots) lands in
-``trainer.save_dir`` exactly as usual.  Checkpoints stay FP32 -- see
-``yolo26_seg.patches.no_half``.
+    python scripts/finetune.py --ckpt pruned.pt --data <dataset.yaml> --name <run> \
+        [--distill <unpruned teacher.pt>]
 """
 
 from __future__ import annotations
@@ -28,20 +19,16 @@ from yolo26_seg import PrunedSegmentationTrainer, recipe_for, require_free_disk
 from yolo26_seg.recipe import EPOCHS
 from yolo26_seg.patches import attach_distill_anneal
 
-# The recipe lives in yolo26_seg/recipe.py and is SHARED with train.py, so the two cannot
-# drift apart.  `scale` is lowered because RandomPerspective.box_candidates uses an ABSOLUTE
-# 2-pixel threshold: at imgsz=320 an object that was 8 px at 640 becomes 4 px, and scale=0.5
-# can shrink it to 2 px, at which point the label is DELETED and that location is trained as
-# background.  Note close_mosaic does NOT turn scale off.
+# Same recipe as train.py; see yolo26_seg/recipe.py.
 RECIPE = {**recipe_for("finetune"), "plots": False,
-          "save_json": False}      # scored separately, at a fixed imgsz
+          "save_json": False}
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--data", required=True,
-                    help="dataset yaml with ABSOLUTE paths")
+                    help="dataset yaml with absolute paths")
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--epochs", type=int, default=EPOCHS)
     ap.add_argument("--batch", type=int, default=64)
@@ -53,10 +40,8 @@ def main():
     ap.add_argument("--cfg", default=None, help="yaml of extra overrides")
     ap.add_argument("--set", nargs="*", default=[], metavar="K=V", help="ad-hoc overrides")
     ap.add_argument("--distill", default=None,
-                    help="teacher checkpoint; use the UNPRUNED yolo26n (same architecture, "
-                         "near-identical neck widths so the projector is close to identity, "
-                         "and it is the function the pruned student is trying to recover). "
-                         "Teacher and student must share the activation.")
+                    help="teacher checkpoint, normally the unpruned model the student was "
+                         "pruned from; it must use the same activation")
     ap.add_argument("--dis", type=float, default=6.0, help="initial distillation weight")
     ap.add_argument("--dis-end", type=float, default=0.0, help="final distillation weight")
     ap.add_argument("--dis-power", type=float, default=1.0,
@@ -66,7 +51,7 @@ def main():
 
     require_free_disk(args.project, need_gib=20)
 
-    # Absolute, or ultralytics prepends SETTINGS['runs_dir'] and you get runs/detect/runs/train/...
+    # Absolute, because ultralytics resolves a relative project against its own runs_dir.
     project = str(Path(args.project).resolve())
 
     over = dict(RECIPE)
@@ -74,7 +59,7 @@ def main():
         model=str(args.ckpt), data=args.data, imgsz=args.imgsz, epochs=args.epochs,
         batch=args.batch, workers=args.workers, device=args.device,
         cache=(args.cache or False), project=project, name=args.name, exist_ok=True,
-        close_mosaic=0,          # mosaic is off from the start (see RECIPE)
+        close_mosaic=0,          # mosaic is off (see RECIPE)
     )
     if args.distill:
         over["distill_model"] = args.distill
@@ -90,12 +75,8 @@ def main():
             pass
         over[k] = v
 
-    # `seed` alone does not change a fine-tune: ultralytics seeds the dataloader's shuffle
-    # generator with a hardcoded constant (data/build.py: 6148914691236517205 + RANK), and a
-    # fine-tune loads its weights instead of initializing them, so different seeds give the
-    # same run.  RANK in that module feeds nothing but that one seed (ultralytics 8.4.121), so
-    # offsetting it by the seed makes the data order -- and the worker augmentation streams
-    # derived from it -- depend on the seed.  seed 0 leaves it untouched.
+    # ultralytics seeds the dataloader shuffle from a constant plus RANK, so `seed` alone
+    # does not change the data order.  Offset RANK in that module to make it depend on seed.
     seed = int(over.get("seed", 0) or 0)
     if seed:
         import ultralytics.data.build as _ubuild

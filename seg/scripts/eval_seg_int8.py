@@ -1,54 +1,19 @@
 #!/usr/bin/env python
-"""Score a segmentation model in INT8, the way the board will run it.
+"""Score a segmentation model (INT8 TFLite or FP32 ONNX) with the on-device post-processing.
 
-FP32 scores from training do not tell you how the INT8 model will score on the board.  Run
-this before you trust an accuracy number for the model you are about to flash.
+Uses only numpy and cv2, and serves as a reference for the Cortex-M55 post-processor:
 
-Pure numpy + cv2.  No torch, no ultralytics.  That is deliberate: **this file is the
-reference implementation of the Cortex-M55 POST-PROCESSOR.**  Whatever your C code does, it
-has to reproduce these steps:
-
-  1. letterbox to imgsz, RGB, /255, quantize with the input tensor's own (scale, zp)
-  2. dequantize each output with ITS OWN (scale, zp)   <- why the export keeps them separate
-  3. per level: DFL expectation (Identity at reg_max=1), anchor centres, * stride
+  1. letterbox to imgsz, RGB, /255, quantize with the input tensor's (scale, zp)
+  2. dequantize each output with its own (scale, zp)
+  3. per level: DFL expectation (identity at reg_max=1), anchor centres, * stride
   4. sigmoid on cls logits, threshold, class-aware NMS
-  5. FOR SURVIVORS ONLY: mask = sigmoid(coef @ proto), upsample, crop to box, threshold 0.5
-     -- only-survivors is why `proto @ coef` is kept out of the NPU graph: on the board it
-     runs for a handful of boxes, not for all 2100 anchors.
+  5. for surviving boxes only: mask = sigmoid(coef @ proto), upsample, crop to box,
+     threshold 0.5
 
-⚠️ **Post-processor, not the whole input pipeline.**  What happens BEFORE the model is only
-approximated here, because the board's camera delivers a colour depth and a framing that a
-folder of val images does not have:
-  - **colour depth**: the camera path is RGB565, not 8 bits per channel.  `--rgb565`
-    quantises each image to RGB565 and back before scoring, to mimic that path; it is OFF by
-    default.  What it gives you is a measurement on synthetic input, not a diagnosis of any
-    on-board behaviour.
-  - **framing**: the board pads a 320x240 camera frame (scale 1.0, never resized), while val
-    images here are resized to `--imgsz`, so the two letterbox paths are not the same
-    operation.  That difference is not measured here; if your camera's aspect ratio differs
-    from your training images', measure it yourself.
+Scoring the FP32 ONNX and the INT8 TFLite with this script shows the cost of quantization.
 
-THE SAME POST-PROCESSOR SCORES BOTH SIDES.  Point it at the FP32 ONNX and at the INT8
-TFLite; the difference is then the cost of quantization and nothing else.  ⚠️ The corollary
-is that this gap can never validate the post-processor itself -- both sides share it.  Only
-a second, independent implementation (your C code on the board) tests that.
-
-METRIC.  Mean per-class semantic mask IoU: for each class, the union of predicted pixels of
-that class against the union of ground-truth pixels of that class, averaged over the classes
-present in that image, then averaged over images.
-
-⚠️ WHY PER-CLASS AND NOT ONE UNION OVER EVERYTHING.  A single union of every prediction
-regardless of class is correct when there is exactly one class and silently wrong above
-that: a model that segments every object perfectly but labels them all wrongly scores a
-PERFECT union IoU.  Nothing asserts, because the shapes are all valid -- you just get a
-plausible number that cannot see class confusion, which INT8 quantization is prone to cause
-(the cls head loses resolution).  At nc=1 the per-class form reduces to exactly the
-single-class union IoU.
-
-⚠️ THIS IS A SEMANTIC METRIC, NOT mask mAP.  It measures boundary quality and class identity,
-not instance separation: two adjacent objects of one class merged into one blob score 1.0.
-If instance separation matters to you, you need mask mAP, which needs COCO-format ground
-truth and pycocotools and is NOT in this kit -- ask us.
+Metric: mean per-class semantic mask IoU, averaged over the classes present in each image,
+then over images.  It does not measure instance separation (it is not mask mAP).
 
     python scripts/eval_seg_int8.py --model m_full_integer_quant.tflite \
         --img-dir <your>/images/val --label-dir <your>/labels/val --nc <your classes>
@@ -63,10 +28,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-# Load seg_outputs.py BY PATH, not as yolo26_seg.seg_outputs.  Importing it through the
-# package runs the package's __init__, which imports torch -- and this script is meant to run
-# in the export environment, which deliberately has no torch.  Going through the package
-# would make a torch-free evaluator un-runnable for the exact reason it was written.
+# Load seg_outputs.py by path: importing the yolo26_seg package would require torch.
 def _load_seg_outputs():
     import importlib.util
     p = Path(__file__).resolve().parent.parent / "src" / "yolo26_seg" / "seg_outputs.py"
@@ -100,14 +62,8 @@ def letterbox(im, new=320, color=114):
 def rgb565_roundtrip(im: np.ndarray) -> np.ndarray:
     """Quantize a BGR uint8 image to RGB565 and expand it back, to mimic the camera path.
 
-    Used by `--rgb565` (off by default).  A val folder is 8 bits per channel; the camera path
-    is RGB565 and the firmware expands it back to 8 bits by bit replication (31 -> 255), not a
-    plain left shift (31 -> 248), so that is what this does.  The result is a measurement on
-    synthetic input, not a diagnosis of any on-board behaviour.
-
-    Apply it to the SOURCE image, before letterbox: the firmware converts at capture and pads
-    afterwards (the 114 padding value is not reachable by the expansion), and after a resize
-    interpolation would smooth away the quantization steps.
+    Expands back by bit replication (31 -> 255).  Apply it to the source image, before
+    letterbox and resizing.
     """
     a = im.astype(np.int32)
     b5, g6, r5 = a[..., 0] >> 3, a[..., 1] >> 2, a[..., 2] >> 3   # cv2 order is BGR
@@ -118,11 +74,7 @@ def rgb565_roundtrip(im: np.ndarray) -> np.ndarray:
 
 
 def dfl_expect(b: np.ndarray, reg_max: int) -> np.ndarray:
-    """Turn 4*reg_max DFL logits into 4 ltrb distances.  Identity when reg_max == 1.
-
-    YOLO26 ships reg_max=1, so this is a no-op and the M55 has no softmax to run.  A YOLOv8
-    model has reg_max=16 and does need it -- one concrete cost of that architecture here.
-    """
+    """Turn 4*reg_max DFL logits into 4 ltrb distances.  Identity when reg_max == 1."""
     if reg_max == 1:
         return b
     a = b.reshape(b.shape[0], 4, reg_max)
@@ -163,9 +115,7 @@ def nms(boxes, scores, iou_thr):
 def gt_masks_per_class(label_file: Path, size: int, nc: int) -> dict[int, np.ndarray]:
     """Rasterize a YOLO-seg label file into one mask per class that actually appears.
 
-    Returns {class_index: bool mask}.  Absent classes are absent from the dict rather than
-    present-and-empty, because "this image has no instances of class c" and "the model found
-    none either" must not be scored as a perfect match for every class in the dataset.
+    Returns {class_index: mask}.  Classes not in the image are left out of the dict.
     """
     out: dict[int, np.ndarray] = {}
     if not label_file.exists():
@@ -186,13 +136,7 @@ def gt_masks_per_class(label_file: Path, size: int, nc: int) -> dict[int, np.nda
 
 
 def _groups(n_outputs: int):
-    """Output POSITIONS per branch, from the exporter's fixed signature order.
-
-    Position, never shape.  With reg_max=1 a box tensor ends in 4, so shape-based grouping
-    works at nc=80 and breaks by construction at nc=4 (box vs cls) and nc=32 (cls vs coef) --
-    both of which arise the moment you train on your own dataset.  See src/yolo26_seg/
-    seg_outputs.py for the full argument; shapes are used below only to CHECK this mapping.
-    """
+    """Output positions per branch, from the exporter's fixed order (see seg_outputs.py)."""
     if n_outputs == 10:
         return [0, 1, 2], [3, 4, 5], [6, 7, 8], 9
     if n_outputs == 4:
@@ -228,9 +172,7 @@ class Runner:
                     f"would produce.")
             assert np.dtype(self.inp["dtype"]).name == "int8", "input must be int8"
             self.in_scale, self.in_zp = self.inp["quantization"]
-            # Raises on a definite contradiction, warns when nc makes shapes unable to
-            # discriminate.  Printing the table is the only way to notice a wrong --nc that
-            # happens to stay self-consistent.
+            # Raises if the output shapes contradict the expected layout.
             table = describe_outputs(self.it, nc, nm, self.want_reg_max)
             unchecked = [e["meaning"] for e in table if not e["checked"]]
             print(f"full integer quant verified: 0 float tensors; {len(table)} outputs mapped "
@@ -256,7 +198,7 @@ class Runner:
             raw = [((self.it.get_tensor(d["index"]).astype(np.float32) - z) * s)
                    for d in self.outs for s, z in [d["quantization"]]]
         else:
-            # ONNX outputs also arrive in signature order, so the same positions apply.
+            # ONNX outputs use the same order.
             raw = [t.astype(np.float32)
                    for t in self.sess.run(None, {self.in_name: np.transpose(x, (0, 3, 1, 2))})]
 
@@ -264,9 +206,8 @@ class Runner:
         box, cls, coef, proto = [raw[i] for i in bi], [raw[i] for i in ci], \
                                 [raw[i] for i in ki], raw[pi][0]
 
-        # The 4-output export concatenates the three levels per branch.  Split it back at the
-        # level boundaries so every line below runs identically for both shapes.  With n
-        # anchors, P3 holds s = n*16/21 of them (s + s/4 + s/16 = n): 1600/400/100 at 320.
+        # Split a 4-output export back into levels.  P3 holds s anchors, where
+        # s + s/4 + s/16 = n.
         if len(box) == 1:
             n = box[0].shape[1]
             s = n * 16 // 21
@@ -286,15 +227,13 @@ class Runner:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True, help=".tflite (INT8) or .onnx (FP32)")
-    # No defaults for these three: a wrong dataset or class count produces a complete,
-    # plausible, wrong table rather than an error, so they are stated explicitly every run.
     ap.add_argument("--img-dir", required=True)
     ap.add_argument("--label-dir", required=True, help="YOLO-seg polygon labels")
-    ap.add_argument("--nc", type=int, required=True, help="class count of YOUR dataset")
+    ap.add_argument("--nc", type=int, required=True, help="number of classes in your dataset")
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--rgb565", action="store_true",
                     help="quantize the input to RGB565 and expand back before scoring, to "
-                         "mimic the camera path (see rgb565_roundtrip). Off by default.")
+                         "mimic an RGB565 camera")
     ap.add_argument("--nm", type=int, default=32, help="mask coefficient count")
     ap.add_argument("--reg-max", type=int, default=1,
                     help="1 for YOLO26 (DFL is Identity); 16 for a YOLOv8-style head")
@@ -322,8 +261,7 @@ def main():
         if im0 is None:
             continue
         if a.rgb565:
-            # At capture, BEFORE any resize: the firmware converts first and pads second, and
-            # after a resize interpolation would smooth the quantization steps away.
+            # Before resizing, which would smooth out the quantization steps.
             im0 = rgb565_roundtrip(im0)
         im, _, _ = letterbox(im0, a.imgsz)
         x01 = cv2.cvtColor(im, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
@@ -342,8 +280,8 @@ def main():
             x1y1, x2y2 = anc - lt, anc + rb
             cxcy, wh = (x1y1 + x2y2) / 2.0, x2y2 - x1y1
             xyxy = np.concatenate([cxcy - wh / 2, cxcy + wh / 2], 1) * stride
-            conf, which = p.max(1), p.argmax(1)      # KEEP the winning class, unlike a
-            m = conf > a.conf                        # class-agnostic union metric
+            conf, which = p.max(1), p.argmax(1)
+            m = conf > a.conf
             if m.any():
                 boxes_all.append(xyxy[m]); scores_all.append(conf[m])
                 cls_all.append(which[m]); coef_all.append(k[m])
@@ -352,9 +290,7 @@ def main():
         if boxes_all:
             boxes = np.concatenate(boxes_all); scores = np.concatenate(scores_all)
             clss = np.concatenate(cls_all); coefs = np.concatenate(coef_all)
-            # Class-AWARE NMS: suppressing across classes would delete a correct detection
-            # that merely overlaps a different object, and that loss would land in the metric
-            # as a segmentation error.
+            # Class-aware NMS: boxes only suppress boxes of the same class.
             keep = np.concatenate([c_idx[nms(boxes[c_idx], scores[c_idx], a.iou)]
                                    for c in np.unique(clss)
                                    for c_idx in [np.flatnonzero(clss == c)]])[: a.max_det]
@@ -369,8 +305,7 @@ def main():
                 masks = masks[:, :, None]
             for i, (bx1, by1, bx2, by2) in enumerate(boxes):
                 mk = masks[:, :, i] > 0.5
-                # crop to the box: the prototypes are global, so a mask must be confined to
-                # its own detection (this is what ultralytics' process_mask does)
+                # crop the mask to its own box
                 cx1, cy1 = max(int(bx1), 0), max(int(by1), 0)
                 cx2, cy2 = min(int(np.ceil(bx2)), a.imgsz), min(int(np.ceil(by2)), a.imgsz)
                 if cx2 <= cx1 or cy2 <= cy1:
@@ -380,8 +315,7 @@ def main():
         else:
             empty_pred += 1
 
-        # Score every class present in GT or predicted.  A class the model invented where the
-        # GT has none scores 0 and must count, or hallucination would be free.
+        # Score every class present in GT or prediction, so false-positive classes score 0.
         ious = []
         for c in sorted(set(gts) | set(pred)):
             g = gts.get(c, np.zeros((a.imgsz, a.imgsz), dtype=np.uint8)).astype(bool)

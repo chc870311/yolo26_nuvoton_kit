@@ -7,25 +7,25 @@
 先把 `configs/coco.yaml` 的 `path:` 改成你的 COCO 目錄。
 
 ```bash
-# 2. 找放得進板子的最小剪枝比例（印出要微調的 checkpoint，例如 runs/find_ratio/r20/pruned.pt）
+# 2. 找放得進板子的最小剪枝比例（印出要微調的 checkpoint，例如 runs/find_ratio/r25/pruned.pt）
 python ../tools/find_ratio.py --task detect --weights yolo26n.pt
 
 # 3. 微調
-python scripts/finetune.py --ckpt runs/find_ratio/r20/pruned.pt --data configs/coco.yaml \
-    --name r20 --project runs/ft --epochs 100 --batch 64
+python scripts/finetune.py --ckpt runs/find_ratio/r25/pruned.pt --data configs/coco.yaml \
+    --name r25 --project runs/ft --epochs 100 --batch 64
 
 # 4. 匯出 ONNX → INT8 → Vela
-python scripts/export_onnx.py --weights runs/ft/r20/weights/best.pt --imgsz 320 --out runs/onnx/r20.onnx
+python scripts/export_onnx.py --weights runs/ft/r25/weights/best.pt --imgsz 320 --out runs/onnx/r25.onnx
 python scripts/generate_calib_data.py --img-dir <coco>/images/train2017 --imgsz 320 -o calib_320.npy
-bash scripts/export_tflite.sh runs/onnx/r20.onnx calib_320.npy runs/export/r20
+bash scripts/export_tflite.sh runs/onnx/r25.onnx calib_320.npy runs/export/r25
 
 # 5. INT8 準度
-$YOLO26_EXPORT_BIN/python scripts/eval_tflite.py --tflite runs/export/r20/r20_full_integer_quant.tflite \
-    --img-dir <coco>/images/val2017 --out runs/eval/r20.json
-python scripts/evaluate.py --score-only runs/eval/r20.json --anno <coco>/annotations/instances_val2017.json
+$YOLO26_EXPORT_BIN/python scripts/eval_tflite.py --tflite runs/export/r25/r25_full_integer_quant.tflite \
+    --img-dir <coco>/images/val2017 --out runs/eval/r25.json
+python scripts/evaluate.py --score-only runs/eval/r25.json --anno <coco>/annotations/instances_val2017.json
 
 # 6. 模型資料夾（寫到 ../models/my_detect）
-python ../tools/make_manifest.py --export-dir runs/export/r20 --name my_detect
+python ../tools/make_manifest.py --export-dir runs/export/r25 --name my_detect
 ```
 
 7. 產生 Keil 專案、燒錄：見 [`../board/README.md`](../board/README.md)。
@@ -42,21 +42,21 @@ python scripts/train.py --data /path/to/my.yaml --name myroot --epochs 100
 python ../tools/find_ratio.py --task detect --weights runs/train/myroot/weights/best.pt
 
 # 3. 微調
-python scripts/finetune.py --ckpt runs/find_ratio/r20/pruned.pt --data /path/to/my.yaml \
-    --name my_r20 --project runs/ft --epochs 100 --batch 64
+python scripts/finetune.py --ckpt runs/find_ratio/r25/pruned.pt --data /path/to/my.yaml \
+    --name my_r25 --project runs/ft --epochs 100 --batch 64
 
 # 4. 匯出
-python scripts/export_onnx.py --weights runs/ft/my_r20/weights/best.pt --imgsz 320 --out runs/onnx/my_r20.onnx
+python scripts/export_onnx.py --weights runs/ft/my_r25/weights/best.pt --imgsz 320 --out runs/onnx/my_r25.onnx
 python scripts/generate_calib_data.py --img-dir /path/to/my/images/train --imgsz 320 -o calib_my.npy
-bash scripts/export_tflite.sh runs/onnx/my_r20.onnx calib_my.npy runs/export/my_r20
+bash scripts/export_tflite.sh runs/onnx/my_r25.onnx calib_my.npy runs/export/my_r25
 
-# 5. INT8 準度（--label-dir 會另外寫出 runs/eval/my_r20_gt.json）
-$YOLO26_EXPORT_BIN/python scripts/eval_tflite.py --tflite runs/export/my_r20/my_r20_full_integer_quant.tflite \
-    --img-dir /path/to/my/images/val --label-dir /path/to/my/labels/val --nc <類別數> --out runs/eval/my_r20.json
-python scripts/evaluate.py --score-only runs/eval/my_r20.json --anno runs/eval/my_r20_gt.json
+# 5. INT8 準度（--label-dir 會另外寫出 runs/eval/my_r25_gt.json）
+$YOLO26_EXPORT_BIN/python scripts/eval_tflite.py --tflite runs/export/my_r25/my_r25_full_integer_quant.tflite \
+    --img-dir /path/to/my/images/val --label-dir /path/to/my/labels/val --nc <類別數> --out runs/eval/my_r25.json
+python scripts/evaluate.py --score-only runs/eval/my_r25.json --anno runs/eval/my_r25_gt.json
 
 # 6. 模型資料夾（類別名稱取自 yaml）
-python ../tools/make_manifest.py --export-dir runs/export/my_r20 --name my_detect --data /path/to/my.yaml
+python ../tools/make_manifest.py --export-dir runs/export/my_r25 --name my_detect --data /path/to/my.yaml
 ```
 
 ## 參數

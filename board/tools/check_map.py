@@ -4,12 +4,11 @@
     python tools/check_map.py <project>/KEIL/Listings/<name>.map [--build-info <project>/BUILD_INFO.json]
 
 gen_project.py can only estimate the code size before the first build; this prints the
-measured numbers, checks them against the board (2 MiB Flash, SRAM regions from the
-scatter file), and prints the fields measurements/<model>/board.json asks for.
-Stdlib only.
+actual numbers, checks them against the board (2 MiB Flash, SRAM regions from the scatter
+file) and prints them as JSON.  Stdlib only.
 
-(Keil writes the map to the Listings folder when "Linker Listing" is enabled -- it is, in
-the Nuvoton template this project is generated from.)
+Keil writes the map to the Listings folder when "Linker Listing" is enabled, which it is in
+the generated project.
 """
 
 from __future__ import annotations

@@ -1,23 +1,16 @@
 #!/usr/bin/env python
-"""Score a 6-output INT8 TFLite YOLO26 model (COCO val2017, or your own YOLO-format labels).
+"""Evaluate a 6-output INT8 TFLite YOLO26 detection model on COCO val2017 or on a
+YOLO-format dataset, and write the detections as COCO JSON.
 
-Runs in the EXPORT env (needs the TFLite interpreter).
+    python scripts/eval_tflite.py --tflite model.tflite --img-dir images/ --out dets.json
 
-Deliberately pure numpy + cv2, no torch and no ultralytics: this file IS the reference
-implementation of the Cortex-M55 post-processor.  Whatever the C code does, it must
-reproduce these five steps exactly.
+Uses only numpy and cv2, so it also serves as a reference for the on-device post-processing:
 
-  1. letterbox to imgsz, RGB, /255, then quantize with the input tensor's (scale, zp)
-  2. dequantize each of the 6 outputs with its OWN (scale, zp)      <- the whole point
-  3. box branch is 4 raw ltrb distances IN STRIDE UNITS -- YOLO26 has reg_max=1, so
-     there is NO 16-bin DFL softmax to undo (the YOLOv8 reference postprocessor's
-     softmax-and-expectation block must be deleted, not copied)
-  4. dist2bbox with xywh=True:
-         x1y1 = anchor - lt ; x2y2 = anchor + rb
-         cxcy = (x1y1 + x2y2)/2 ; wh = x2y2 - x1y1
-     then multiply by the level's stride.  Anchors are cell centres: (col+0.5, row+0.5).
-     xywh (not xyxy) because we cut from the one2many branch, where ultralytics'
-     `decode_bboxes` evaluates `xywh and not end2end and not xyxy` -> True.
+  1. letterbox to imgsz, RGB, /255, quantize with the input tensor's (scale, zp)
+  2. dequantize each of the 6 outputs with its own (scale, zp)
+  3. the box branch holds 4 ltrb distances in stride units (reg_max=1, no DFL softmax)
+  4. decode: x1y1 = anchor - lt, x2y2 = anchor + rb, then multiply by the level's stride;
+     anchors are cell centres (col+0.5, row+0.5)
   5. sigmoid the class logits, threshold, per-class NMS, undo the letterbox
 """
 
@@ -106,7 +99,7 @@ def yolo_labels(path: Path, img_id: int, w: int, h: int, start_id: int) -> list[
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tflite", required=True)
-    ap.add_argument("--img-dir", required=True, help="驗證影像的目錄(必填)")
+    ap.add_argument("--img-dir", required=True, help="directory of evaluation images")
     ap.add_argument("--val-list", default=None,
                     help="image list, one path per line (default: every image in --img-dir)")
     ap.add_argument("--label-dir", default=None,
@@ -114,22 +107,15 @@ def main():
                          "the COCO-format ground truth to score against")
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--nc", type=int, default=80,
-                    help="number of classes, used to IDENTIFY the class tensors by their "
-                         "channel count.  Passing the wrong value fails loudly at the assert "
-                         "below -- which is the point: the previous selector was "
-                         "'not 4 channels', which silently absorbed anything.")
+                    help="number of classes; used to identify the class tensors by their channel count")
     ap.add_argument("--conf", type=float, default=0.001)
     ap.add_argument("--iou", type=float, default=0.7)
     ap.add_argument("--max-det", type=int, default=300)
     ap.add_argument("--limit", type=int, default=0, help="0 = all images")
     ap.add_argument("--out", required=True)
     ap.add_argument("--perturb", choices=["none", "cls", "box", "cls_winner"], default="none",
-                    help="⛔ NOT a deployment measurement.  Inject +-N LSB into the raw int8 "
-                         "codes of the cls (or box) tensors BEFORE dequantisation, so the "
-                         "perturbation flows through sigmoid, argmax, the confidence threshold "
-                         "and NMS.  Perturbing the FINAL prediction list instead cannot see the "
-                         "two paths that have a DISCRETE decision behind them: argmax changing "
-                         "the predicted class, and NMS's IoU suppression keeping the other box.")
+                    help="diagnostic only: add +-N LSB to the raw int8 codes of the cls or box "
+                         "tensors before dequantization")
     ap.add_argument("--perturb-frac", type=float, default=66 / 1600,
                     help="fraction of values perturbed (default 66/1600 = 4.1%%)")
     ap.add_argument("--perturb-hist", default="1x55,2x10,3x1",
@@ -137,12 +123,8 @@ def main():
                          "55 values off by 1, 10 off by 2, 1 off by 3")
     ap.add_argument("--perturb-seed", type=int, default=0)
     ap.add_argument("--float-ref", action="store_true",
-                    help="⛔ NOT a deployment measurement.  Accepts a plain float32 tflite so "
-                         "the FP32 reference can be scored through THIS SAME decode and NMS.  "
-                         "Why that is needed: (ultralytics .val on the .pt) minus (this script "
-                         "on the int8 tflite) mixes the quantisation loss with any difference "
-                         "between the two post-processing implementations; this flag measures "
-                         "that offset.  Never report the number it produces as an FP32 result.")
+                    help="diagnostic only: accept a float32 tflite and score it through the "
+                         "same decode and NMS")
     args = ap.parse_args()
 
     import tensorflow as tf
@@ -152,8 +134,7 @@ def main():
     inp = it.get_input_details()[0]
     outs = it.get_output_details()
     assert len(outs) == 6, f"expected 6 outputs, got {len(outs)}"
-    # Refuse to report accuracy for anything that is not FULL integer quantization --
-    # int8 I/O wrapped around a float core would score differently from what the NPU runs.
+    # Require full integer quantization; a float core would not match what the NPU runs.
     import numpy as _np
     _floats = [d["name"] for d in it.get_tensor_details()
                if _np.dtype(d["dtype"]).name.startswith("float")]
@@ -161,7 +142,7 @@ def main():
         if _np.dtype(inp["dtype"]).name != "float32":
             raise SystemExit("--float-ref expects a float32 input; this graph has "
                              f"{_np.dtype(inp['dtype']).name}")
-        print("⛔ --float-ref: scoring a FLOAT graph through the int8 decode path. "
+        print("WARNING: --float-ref: scoring a FLOAT graph through the int8 decode path. "
               "This is a pipeline-offset probe, NOT a deployment number.")
     elif _floats:
         raise SystemExit(f"{args.tflite} is NOT fully quantized: {len(_floats)} float "
@@ -174,20 +155,8 @@ def main():
     if args.float_ref:
         in_scale, in_zp = 1.0, 0
     print(f"input  {tuple(inp['shape'])} {np.dtype(inp['dtype']).name} scale={in_scale:g} zp={in_zp}")
-    # Outputs come back in the interpreter's own order; identify them by the channel count
-    # their MEANING implies, then order the three levels by anchor count.
-    #
-    # ⚠️ Select class tensors with `== nc`, not `!= 4` ("box is 4 channels, everything else is
-    # class"): `== nc` fails LOUDLY when --nc is wrong, while `!= 4` SILENTLY absorbs any
-    # tensor that is not 4 channels (on a segmentation graph it would take the 32-channel
-    # mask-coefficient tensors as class tensors).  Do not relax the assert below either.
-    #
-    # ⚠️⚠️ And DO NOT order these by `o["index"]`.  That field is the tensor's id inside the
-    # graph, not its position in the output signature, and the two disagree: ordering by it
-    # silently pairs a tensor with another tensor's scale and zero point (e.g. box_P4 carrying
-    # cls_P3's).  Tensor identity must come from the output signature's own order or from the
-    # shape a meaning implies -- never from a graph id and never from a position in a sorted
-    # list.
+    # Identify outputs by channel count (4 = box, nc = class) and order the levels by
+    # anchor count. Do not order by o["index"]: it is a graph id, not the output position.
     nc = args.nc
     box_o = sorted([o for o in outs if o["shape"][-1] == 4], key=lambda o: -o["shape"][1])
     cls_o = sorted([o for o in outs if o["shape"][-1] == nc], key=lambda o: -o["shape"][1])
@@ -215,12 +184,12 @@ def main():
         [int(t.split("x")[0]) for t in args.perturb_hist.split(",")],
         [int(t.split("x")[1]) for t in args.perturb_hist.split(",")])
     if args.perturb != "none":
-        print(f"⛔ --perturb {args.perturb}: {args.perturb_frac:.4f} of raw int8 codes get "
+        print(f"WARNING: --perturb {args.perturb}: {args.perturb_frac:.4f} of raw int8 codes get "
               f"+-|delta| drawn from {args.perturb_hist}.  Pipeline probe, NOT a deployment "
               f"number.")
 
     def _perturb(q):
-        """Perturb raw int8 codes in place-safe fashion, then clip to the int8 range."""
+        """Return a perturbed copy of raw int8 codes, clipped to the int8 range."""
         m = pert_rng.random(q.shape) < args.perturb_frac
         if not m.any():
             return q
@@ -257,8 +226,7 @@ def main():
             elif args.perturb == "cls":
                 cq = _perturb(cq)
             elif args.perturb == "cls_winner":
-                # Perturb ONLY the winning class channel of each anchor (functionally nc=1),
-                # so no perturbation is hidden by the argmax reduction.
+                # Perturb only the winning class channel of each anchor.
                 best0 = ((cq.astype(np.float32) - cz) * cs).argmax(1)
                 rows = np.arange(cq.shape[0])
                 win = cq[rows, best0].copy()

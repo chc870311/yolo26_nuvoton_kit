@@ -1,7 +1,4 @@
-"""Monkey-patches and guards needed to prune / fine-tune / export YOLO26 safely.
-
-Every item here corresponds to a way ultralytics silently breaks a pruned model.
-"""
+"""Patches and checks that let ultralytics prune, fine-tune and export a pruned YOLO26."""
 
 from __future__ import annotations
 
@@ -21,26 +18,15 @@ __all__ = [
 ]
 
 
-# --------------------------------------------------------------------------------------
-# 1. FP32 checkpoints
-# --------------------------------------------------------------------------------------
+# FP32 checkpoints
 _REAL_HALF = nn.Module.half
 
 
 class no_half:
     """Inside this block, ``nn.Module.half()`` is a no-op.
 
-    ultralytics halves the model on the way to disk in two places:
-      * ``BaseTrainer.save_model()``      -> ``deepcopy(ema).half()``
-      * ``torch_utils.strip_optimizer()`` -> ``x["model"].half()``
-
-    Harmless for a normal model, fatal for a pruned one: after pruning, some surviving
-    BatchNorm ``running_var`` values are tiny.  fp16's smallest normal is ~6e-5, so they
-    round to 0, and inference computes ``1 / sqrt(0 + eps)`` -> inf -> NaN loss on the
-    first batch.  (This is the unfixed crash in xuexiren/yolo-prune issue #1.)
-
-    Patching just ``.half()`` beats copying the 60-line ``save_model``, which also
-    carries NaN resync, polars CSV writing, git metadata and GradScaler state.
+    Checkpoints are kept in FP32 because small BatchNorm variances in a pruned model
+    underflow to 0 in fp16 and produce NaN.
     """
 
     def __enter__(self):
@@ -53,16 +39,10 @@ class no_half:
 
 
 class Fp32Trainer(DetectionTrainer):
-    """DetectionTrainer that never writes half-precision weights.
+    """DetectionTrainer that saves FP32 checkpoints.
 
-    ``save_model`` is a pure write, so the whole call can run under ``no_half``.
-
-    ``final_eval`` is NOT -- it strips the optimizer from last.pt/best.pt (needs the
-    patch) and then *validates* (must not have it).  Validation builds an
-    ``AutoBackend`` with ``fp16=True``, which calls ``model.half()`` and then feeds a half
-    input; with ``.half()`` neutered the weights stay fp32 and you get
-    ``RuntimeError: Input type (c10::Half) and bias type (float) should be the same``.
-    So scope the patch to ``strip_optimizer`` alone.
+    In ``final_eval`` only ``strip_optimizer`` is patched, because the validation that
+    follows needs the real ``.half()``.
     """
 
     def save_model(self):
@@ -85,26 +65,12 @@ class Fp32Trainer(DetectionTrainer):
             _t.strip_optimizer = real_strip
 
 
-# --------------------------------------------------------------------------------------
-# 2. A forward that DepGraph can trace correctly
-# --------------------------------------------------------------------------------------
+# Forward used while building the pruning dependency graph
 def _forward_for_tracing(self, x):
-    """Emit the raw head convolutions and nothing else.
+    """Return the raw head conv outputs only.
 
-    Torch-Pruning builds its dependency graph by actually running a forward pass and
-    recording which tensor flows where.  The stock ``Detect.forward`` (which runs in
-    eval mode, because TP's tracer calls ``model.eval()``) is a bad thing to trace:
-
-      * ``forward_head`` does ``.view(bs, C, -1)`` then ``torch.cat(..., dim=-1)``.
-        That cat concatenates P3/P4/P5 along the *anchor* axis (1600+400+100), not the
-        channel axis.  TP's _ConcatOp is built for channel-wise concats and can build a
-        wrong channel correspondence from it; the ``view`` also loses channel identity.
-      * ``_inference`` -> ``dist2bbox`` -> ``postprocess`` -> ``_grouped_topk`` adds
-        topk / gather / floordiv / mod, none of which say anything about which channels
-        must be pruned together.
-
-    Returning a flat list of the 12 head conv outputs makes the dependency obvious:
-    three neck tensors, each consumed by four head branches.
+    The stock Detect forward reshapes, concatenates and decodes the outputs, which hides
+    the channel dependencies Torch-Pruning needs to trace.
     """
     outs = []
     heads = (self.one2many, self.one2one) if self.end2end else (self.one2many,)
@@ -128,13 +94,7 @@ def install_tracing_forward(model: nn.Module) -> int:
 
 
 def remove_tracing_forward(model: nn.Module) -> int:
-    """Unbind it again -- MANDATORY before training.
-
-    The patch lives in ``m.__dict__["forward"]``.  ``ModelEMA.__init__`` does
-    ``deepcopy(model)``, which copies instance ``__dict__`` too, so an EMA built while
-    the patch is installed would forever return 12 feature maps instead of predictions.
-    Loss would then be computed on the wrong thing -- with no error raised.
-    """
+    """Remove the tracing forward. Must be called before training or evaluation."""
     n = 0
     for m in model.modules():
         if isinstance(m, Detect) and "forward" in m.__dict__:
@@ -146,20 +106,12 @@ def remove_tracing_forward(model: nn.Module) -> int:
     return n
 
 
-# --------------------------------------------------------------------------------------
-# 3. Guard against Detect.fuse() nulling the branch we deploy
-# --------------------------------------------------------------------------------------
+# Check that the one2many head is still present
 def assert_one2many_alive(model: nn.Module, where: str = "") -> None:
-    """Fail loudly if cv2/cv3 have been fused away.
+    """Raise if the one2many head convs (cv2/cv3) have been removed.
 
-    ``BaseModel.fuse()`` calls ``Detect.fuse()`` on any end2end model, and that method
-    is literally ``self.cv2 = self.cv3 = None``.  It is reached from
-    ``AutoBackend(fuse=True)``, which ``BaseValidator.__call__`` builds whenever you call
-    ``model.val()`` outside of training -- and it mutates your live module in place,
-    because ``BaseModel.fuse()`` returns ``self``.
-
-    Afterwards ``forward_head`` hits ``if box_head is None: return {}`` and returns an
-    empty dict instead of raising, so the damage is completely silent.
+    ``model.fuse()`` on an end2end model sets them to None, for example when ``.val()``
+    is called on the live module.
     """
     det = model.model[-1] if hasattr(model, "model") else model
     assert isinstance(det, Detect), f"expected Detect as last layer, got {type(det).__name__}"
@@ -171,26 +123,12 @@ def assert_one2many_alive(model: nn.Module, where: str = "") -> None:
         )
 
 
-# --------------------------------------------------------------------------------------
-# 4. Annealed knowledge distillation
-# --------------------------------------------------------------------------------------
+# Distillation weight schedule
 def attach_distill_anneal(trainer, dis0: float = 6.0, dis_end: float = 0.0, power: float = 1.0):
-    """Decay the distillation weight over training.
+    """Decay the distillation weight from ``dis0`` to ``dis_end`` over training.
 
-    ultralytics wraps the student in ``DistillationModel`` inside ``_setup_train`` and reads
-    ``self.dis`` **at loss time** (``loss_distill += ... * self.dis``), so mutating it once
-    per epoch takes effect immediately.  The stock implementation keeps it constant.
-
-    Why decay: the built-in loss matches neck P3/P4/P5 features through an auto-sized
-    projector, i.e. it requires the student's features to be linearly projectable onto the
-    teacher's.  Early on, a freshly pruned student is wrecked and that dense per-location
-    signal is exactly what it needs -- the detection loss alone is very sparse (a handful
-    of positive anchors per image).  Late in training that same constraint works against
-    it: a student with half the capacity has no reason to represent things the way the
-    teacher does, and we want it to land on the detection optimum, not the
-    feature-mimicry optimum.  So end at zero and let the last epochs be pure task loss.
-
-    ``power=1`` is linear; higher values hold the teacher's influence longer up front.
+    The weight is updated at the start of each epoch. ``power=1`` is linear; higher
+    values keep the weight high for longer.
     """
     from ultralytics.nn.distill_model import DistillationModel
     from ultralytics.utils import LOGGER

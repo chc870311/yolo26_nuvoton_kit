@@ -1,19 +1,10 @@
 #!/usr/bin/env python
-"""Build the INT8 calibration tensor for onnx2tf.
+"""Build the INT8 calibration tensor used by onnx_to_int8_tflite.py.
 
-Written to be run in the TRAINING env (needs ultralytics' LetterBox so the calibration
-images go through exactly the same preprocessing as validation); the resulting .npy is
-then consumed by onnx2tf in the export env.
+Images are letterboxed with ultralytics' LetterBox, as in validation.  Output is float32
+NHWC RGB in [0, 1], shape (N, imgsz, imgsz, 3).
 
-Output: float32 NHWC in [0, 1], shape (N, imgsz, imgsz, 3), RGB.
-That matches the ONNX graph's expected input (ultralytics divides by 255), so the
-onnx2tf mean/std arguments stay identity:
-
-    onnx2tf -i model.onnx -oiqt -cind images calib.npy "[[[[0,0,0]]]]" "[[[[1,1,1]]]]"
-
-Calibration should mirror deployment.  If the board's ISP produces its 320x320 frames with
-a different resampler than cv2, regenerate this from frames captured through the real
-device pipeline.
+    python scripts/generate_calib_data.py --img-dir <train images dir> -o calib.npy
 """
 
 from __future__ import annotations
@@ -30,9 +21,7 @@ from ultralytics.data.augment import LetterBox
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--img-dir", required=True,
-                    help="DIRECTORY of training images (not a file list).  Calibration must "
-                         "come from the training distribution at the deployment resolution; "
-                         "a path to a .txt list silently globs zero jpgs.")
+                    help="directory of training .jpg images (not a .txt file list)")
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--n-img", type=int, default=300)
     ap.add_argument("--seed", type=int, default=0)

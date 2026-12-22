@@ -1,20 +1,10 @@
 #!/usr/bin/env python
 """Prune a YOLO26-seg checkpoint and write an FP32 checkpoint ready for fine-tuning.
 
-Copied from detect/scripts/prune.py; the pipeline and every guard in it are unchanged.  What differs is the task ("segment"), the dataset, and the
-width-alignment whitelist, which must now also admit nm=32 mask coefficients.
+Steps: load -> _v2 transform -> prune -> optional activation swap -> save.
 
-Pipeline:  load -> _v2 transform -> prune -> (optional) SiLU->ReLU6 -> save
-
-Ordering matters:
-  * ``_v2`` first, because DepGraph cannot prune a chunk()'d conv.
-  * activation swap AFTER pruning: GroupMagnitudeImportance scores weights only, so the
-    activation is irrelevant to what gets removed, and doing both before one fine-tune
-    lets a single budget repair both perturbations.
-
-Saves FP32 with ``train_args`` -- see yolo26_seg.patches.no_half for why half precision
-destroys a pruned model, and note that a checkpoint without ``train_args`` loses imgsz,
-which later breaks both export calibration and the distillation dummy forward.
+    python scripts/prune.py --weights best.pt --out pruned.pt --ratio 0.3 \
+        --calib-data <dataset.yaml>
 """
 
 from __future__ import annotations
@@ -72,40 +62,24 @@ def main():
     ap.add_argument("--head-mode",
                     choices=["frozen", "dw_free", "intermediates", "dw_free_strict",
                              "dw_free_proto"], default="dw_free_proto",
-                    help="kit default dw_free_proto.  NOTE this differs from the detect "
-                         "side's frozen, deliberately: on a segmentation head frozen also "
-                         "freezes the prototype branch, including the ConvTranspose2d whose "
-                         "output is the largest tensor in the model.")
+                    help="which head layers to protect from pruning; see "
+                         "build_ignored_layers.  dw_free_proto leaves the prototype "
+                         "branch prunable.")
     ap.add_argument("--keep-stem", action="store_true",
-                    help="never prune model.0 / model.1.  Forcing requires_grad (below) makes the "
-                         "traced graph complete, and a side effect is that the first two backbone "
-                         "convs join prunable groups and get halved at ANY ratio (16->8, 32->16, even "
-                         "at 5%%), with no SRAM saving since Vela pads activations to 16 channels.  "
-                         "Off by default.")
+                    help="never prune the first two backbone layers (model.0 / model.1)")
     ap.add_argument("--round-to", type=int, default=1,
-                    help="kit default 1.  The hardware storage quantum is 16, not 8, so 8 "
-                         "carries the rounding-cliff risk without buying SRAM; 1 cannot hit "
-                         "the cliff at all.  Use 16 if you are optimising SRAM, and measure "
-                         "it yourself -- its reachability floor is higher.")
+                    help="keep pruned widths a multiple of this value (1 = no rounding)")
     ap.add_argument("--act", choices=["silu", "relu6", "relu", "tanh", "hardswish", "leakyrelu"],
-                    default="silu",   # "change nothing": train with --act instead, so the
-                                      # weights are learned with the deployed activation
-                    help="activation to swap SiLU for, AFTER pruning (importance scores weights, "
-                         "not activations, so the order is free and one fine-tune repairs both). "
-                         "On Ethos-U55: silu lowers to two ops (LOGISTIC+MUL), hardswish is one "
-                         "NPU op, relu6 is fused into the conv.")
+                    default="silu",   # silu = no swap
+                    help="activation to replace SiLU with, after pruning.  Prefer train.py "
+                         "--act so the weights are trained with it.")
     ap.add_argument("--relu6", action="store_true", help="deprecated alias for --act relu6")
-    # ⚠️ "taylor" is torch-pruning's GroupTaylorImportance, which SKIPS BatchNorm: importance.py
-    # comments "# BN" but tests prune_groupnorm_out_channels, and a BatchNorm layer's prune_fn is
-    # a different bound method, so gamma*grad never contributes -- it is conv-term-only Taylor.
-    # Not patched here.  "magnitude" is unaffected (GroupMagnitudeImportance tests the correct
-    # function).
     ap.add_argument("--importance", choices=["magnitude", "taylor", "lamp"], default="lamp",
-                    help="taylor scores |w * dL/dw| on the real detection loss -- but see the "
-                         "comment above: this version's Taylor drops the BatchNorm term, so it "
-                         "is not Isomorphic Pruning's criterion; magnitude scores weights alone")
+                    help="channel importance: lamp (layer-normalised weight magnitude), "
+                         "magnitude (weight L2), or taylor (|w * dL/dw| on the detection loss; "
+                         "conv weights only, BatchNorm is not scored)")
     ap.add_argument("--calib-data", required=True,
-                    help="dataset yaml used only to shape the pruning example input")
+                    help="dataset yaml, used for taylor gradients and stored in the checkpoint")
     ap.add_argument("--calib-batches", type=int, default=32)
     ap.add_argument("--calib-batch", type=int, default=16)
     ap.add_argument("--calib-device", default="cuda:0")
@@ -119,12 +93,8 @@ def main():
 
     model, _ = load_checkpoint(args.weights)
     model = model.float().cpu().eval()
-    # strip_optimizer() leaves every parameter with requires_grad=False.  DepGraph builds its
-    # dependency graph by walking grad_fn backwards from the output, so with no gradients the
-    # traced graph collapses to a single node, get_all_groups() yields nothing, and step() then
-    # prunes NOTHING -- silently, with no error and a happy-looking "-0.0%" log line.
-    # (replace_with_v2()'s fresh Conv modules default to requires_grad=True, but with
-    # --skip-v2 nothing else would re-enable them.)
+    # Saved checkpoints have requires_grad=False, and the pruner needs gradients to trace
+    # the graph; without them nothing would be pruned.
     for prm in model.parameters():
         prm.requires_grad_(True)
     assert_one2many_alive(model, where="prune start")
@@ -134,9 +104,7 @@ def main():
     if not args.skip_v2:
         print(f"_v2 transform: {replace_with_v2(model)}")
     model.eval()
-    # Captured AFTER _v2 (which renames cv1 -> cv0+cv1) so the names match the post-prune
-    # widths, and before step().  Used by the alignment check: a layer that was already
-    # narrower than round_to cannot satisfy the alignment and must not be flagged.
+    # Widths before pruning (after _v2, so layer names match), for the alignment check.
     widths_before = layer_widths(model)
 
     if args.ratio > 0:
@@ -152,10 +120,8 @@ def main():
             "DepGraph found 0 prunable groups -- the traced graph is broken (check requires_grad)"
         )
         print(f"  DepGraph: {len(pruner.DG.module2node)} nodes, {n_groups} prunable groups")
-        # The graph is already built, so the tracing forward has done its job.  Drop it BEFORE
-        # the Taylor backward pass -- that pass needs the real forward to reach the real
-        # detection loss, and leaving it installed would backprop through 12 bare feature maps.
-        remove_tracing_forward(model)      # MUST happen before ModelEMA deepcopies the model
+        # The graph is built; restore the normal forward before computing the loss or training.
+        remove_tracing_forward(model)
         if args.importance == "taylor":
             model = accumulate_detection_grads(
                 model, args.calib_data, args.imgsz, n_batches=args.calib_batches,
@@ -173,9 +139,7 @@ def main():
         f"ratio={args.ratio} but nothing was removed ({p0/1e6:.4f}M -> {p1/1e6:.4f}M). "
         "Pruning failed silently; do NOT spend a fine-tune budget on this checkpoint."
     )
-    # "MAC ratio", NOT "speed-up": this is arithmetic on multiply-accumulates and it does not
-    # predict latency on this part -- the U55 is not MAC-bound here.  For latency, compile with
-    # Vela and read its cycle count.
+    # MAC count does not predict latency on the NPU; use Vela's cycle count for that.
     print(f"out: {p1/1e6:.4f} M params (-{(1-p1/p0)*100:.1f}%)  "
           f"{m1/1e9:.4f} GMACs (-{(1-m1/m0)*100:.1f}%)  MAC ratio {m0/m1:.2f}x "
           f"(NOT a speed-up -- compile and read Vela cycles)")
@@ -187,8 +151,7 @@ def main():
 
     with torch.no_grad():
         y = model(example)
-    # Segment.forward in eval returns ((preds, proto), raw_dict) -- deeper nesting than
-    # Detect's, so unwrap until a tensor falls out rather than assuming a shape.
+    # The eval output is nested; unwrap to the first tensor.
     y0 = y
     while isinstance(y0, (list, tuple)):
         y0 = y0[0]
@@ -196,14 +159,9 @@ def main():
 
     widths = layer_widths(model)
     head = model.model[-1]
-    # Legitimate non-multiples of round_to: the box branch's 4*reg_max (4 for YOLO26), the
-    # class count, and -- segmentation only -- nm mask coefficients / prototypes, all of
-    # which are pinned by build_ignored_layers and must NOT be flagged.
+    # Fixed widths that need not be multiples of round_to: box, class count, mask coefficients.
     allowed = {4, 4 * head.reg_max, head.nc, getattr(head, "nm", None)} - {None}
-    # A layer the UNPRUNED model already had below round_to can never satisfy the alignment --
-    # it would have to grow (e.g. model.2.m.0.cv1 is natively 8 channels, which --round-to 16
-    # cannot satisfy).  Untouched layers are legitimate whatever their width; only widths this
-    # run CHOSE are held to the alignment.
+    # Layers left at their original width are not checked.
     native = {n: c for n, _, c in widths_before}
     bad = [(n, c) for n, i, c in widths
            if c % args.round_to and c not in allowed and native.get(n) != c]

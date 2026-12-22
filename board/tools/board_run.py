@@ -10,16 +10,13 @@ Replaces "download in the Keil GUI, then watch Tera Term":
   3. UV4 -f                download through the Nu-Link set in the project; the project's
                            Nu_Link_Driver.ini has ResetAndRun=1, so the board starts by itself
   4. read the UART until enough [perf] lines arrived (or a timeout / an ERROR line)
-  5. check the boot log and print a verdict, the averaged timings, and a draft of
-     measurements/<model>/board.json
+  5. check the boot log and print a verdict, the averaged timings and a board.json draft
   6. camera: the firmware reports a frame-statistics line ([cam]) per window and sends one
      half-size frame once ([snap]); it is saved as snapshot.png so you can see what the
      sensor delivers (plus the other RGB565 byte order, to settle --rgb565-byteswap)
 
 Everything lands in <project>/board_runs/<timestamp>/ (uart.log, result.json,
 board.json.draft, snapshot*.png, build/flash logs); gen_project.py --force keeps board_runs/.
-Nothing is written to the deploy repos: copying the draft into measurements/ stays a
-deliberate step.
 
 Needs pyserial (python -m pip install pyserial).  Exit code 0 = PASS, 1 = FAIL.
 """
@@ -258,7 +255,7 @@ def analyse(lines: list[str], info: dict) -> dict:
 
     if res["perf"]:
         keys = res["perf"][0].keys()
-        # the first report window includes start-up effects; average the rest when we can
+        # the first report window includes start-up effects; average the rest when possible
         use = res["perf"][1:] if len(res["perf"]) > 1 else res["perf"]
         res["perf_avg"] = {k: round(sum(p[k] for p in use) / len(use), 3) for k in keys}
         res["perf_windows_used"] = len(use)
@@ -344,8 +341,8 @@ def main() -> int:
     ap.add_argument("--project", required=True, help="project dir written by gen_project.py")
     ap.add_argument("--build", action="store_true", help="build with UV4 -b before flashing")
     ap.add_argument("--flash", choices=["keil", "msc", "none"], default="keil",
-                    help="keil = UV4 -f (verified); msc = copy the .bin onto the Nu-Link2 'NuMicro MCU' "
-                         "drive (failed with 'Erase Timeout' on ICE firmware 7829); none = just listen")
+                    help="keil = UV4 -f (recommended); msc = copy the .bin onto the Nu-Link2 'NuMicro MCU' "
+                         "drive (depends on the probe firmware); none = just listen")
     ap.add_argument("--port", help="serial port (default: auto-detect the Nu-Link VCOM)")
     ap.add_argument("--baud", type=int, help="default: uart_baud in BUILD_INFO.json (115200)")
     ap.add_argument("--uv4", help="path to UV4.exe")

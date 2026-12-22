@@ -1,20 +1,10 @@
 #!/usr/bin/env python
-"""Regenerate the ``outputs`` table of each ``cocoseg*`` deploy manifest from its pre-Vela TFLite.
+"""Regenerate the ``outputs`` table of each ``cocoseg*`` manifest from its pre-Vela TFLite.
 
-Expects ``<models-dir>/cocoseg*/manifest.json`` plus exactly one ``*_full_integer_quant.tflite``
-in each such folder, and exits with an error if no folder matches.  The shipped ``models/``
-folders are final, use a different layout, and are not meant to be rewritten.
+Only folders named ``cocoseg*`` under ``--models-dir`` are rewritten; each must hold
+``manifest.json`` and one ``*_full_integer_quant.tflite``.  Model files are not modified.
 
-idx is the tensor's POSITION in the TFLite output signature.  get_output_details() already
-returns outputs in signature order, so it is enumerated as-is.  Do NOT sort it: o["index"] is
-the tensor's id INSIDE THE GRAPH, not its signature position, and sorting by it (or by anything)
-pairs idx/meaning with the wrong tensors while every name, shape and scale still looks right.
-A board hardcoding such a table would dequantise box_P4 with cls_P3's scale and produce wrong
-boxes with no error.
-
-Every entry is also verified against the shape its meaning implies -- box ends in 4, cls ends in
-nc, coef ends in nm, proto is 4-D -- so a reordering fails loudly here instead of on the board.
-Model bytes are never touched; the md5 map is checked unchanged.
+    python scripts/make_coco_deploy_manifests.py --models-dir <dir>
 """
 import argparse
 import hashlib
@@ -39,7 +29,7 @@ def build(tflite: pathlib.Path, nc: int, nm: int, four_out: bool):
 
     it = Interpreter(model_path=str(tflite))
     it.allocate_tensors()
-    outs = list(it.get_output_details())      # signature order; DO NOT sort
+    outs = list(it.get_output_details())      # signature order; do not sort
 
     meanings = (["box_all", "cls_all", "coef_all", "proto"] if four_out else
                 ["box_P3", "box_P4", "box_P5", "cls_P3", "cls_P4", "cls_P5",
@@ -102,7 +92,7 @@ def main():
             "would silently pair idx and meaning with the wrong tensors.  Scales differ per "
             "model, so never copy this table from another one."
         )
-        # the model bytes did not change, so the md5 map must not change either
+        # model files are untouched, so their recorded md5 must still match
         for name, recorded in man.get("md5", {}).items():
             f = d / name
             if f.exists() and md5(f) != recorded:

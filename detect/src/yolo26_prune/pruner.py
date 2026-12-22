@@ -19,36 +19,14 @@ __all__ = ["build_ignored_layers", "build_pruner", "layer_widths", "force_quantu
 
 
 class BNFixedGroupTaylor(tp.importance.GroupTaylorImportance):
-    """``GroupTaylorImportance`` with its BatchNorm term repaired, so BN gamma actually scores.
+    """``GroupTaylorImportance`` with the BatchNorm gamma term included in the score.
 
-    THE BUG.  ``importance.py:508`` reads::
+    Torch-Pruning's BatchNorm branch checks against the GroupNorm prune function, so it
+    never runs for BatchNorm layers. This class temporarily rebinds that name during
+    scoring (valid only for models without GroupNorm, which ``build_pruner`` checks).
 
-        # BN
-        elif prune_fn == function.prune_groupnorm_out_channels:
-
-    but a BatchNorm's ``prune_fn`` is ``function.prune_batchnorm_out_channels`` -- a different
-    bound method (``BatchnormPruner.prune_out_channels`` vs ``GroupNormPruner.prune_out_channels``;
-    both ``==`` and ``is`` are False).  So the branch never runs and BN gamma contributes nothing:
-    the stock class computes "Taylor, conv term only", without any warning.
-
-    HOW IT IS FIXED.  ``prune_groupnorm_out_channels`` has exactly ONE reader in the whole
-    library -- that elif.  (The other two hits are its own definition and the ``__all__`` list;
-    the dependency graph reaches the GroupNorm pruner through ``PrunerBox[ops.OPTYPE.GN]``, not
-    through this name.)  So rebinding the module-level name around the scoring call moves the BN
-    groups into the branch and touches nothing else.
-
-    ⚠️ THE PRICE: while rebound, real GroupNorm layers would fall through and score nothing.
-    That is sound only on a model without GroupNorm -- YOLO26n has 0 GroupNorm and 123
-    BatchNorm2d.  ``build_pruner`` asserts the model has no GroupNorm before handing this back,
-    so the trade cannot be made silently on a graph where it would be wrong.
-
-    ⚠️ AND IT VERIFIES ITSELF, because this bug cannot be seen by reading: the comment says
-    ``# BN`` and sits exactly where a BN branch belongs.  The only detection that works is
-    counting how often the branch runs.  So every call also scores the group the unpatched way
-    and counts how many groups actually CHANGED; ``scripts/prune.py`` asserts that count is
-    non-zero afterwards.  If a future torch-pruning release fixes the typo (making the patch a
-    no-op) or renames the symbol (making it ineffective), that assertion fires instead of
-    silently producing an unfixed result under the "taylor_bnfix" name.
+    Each group is also scored without the fix; ``n_changed`` counts the groups whose score
+    differs, so the caller can check that the fix had an effect.
     """
 
     def __init__(self, *args, **kwargs):
@@ -66,8 +44,7 @@ class BNFixedGroupTaylor(tp.importance.GroupTaylorImportance):
         finally:
             _f.prune_groupnorm_out_channels = original
 
-        # Same group, unpatched: read-only (it only touches .data and .grad), so scoring twice
-        # is free of side effects.  Cheap enough -- this runs once per group, not per image.
+        # Score again without the fix (read-only) to count changed groups.
         plain = super().__call__(group, **kwargs)
         self.n_groups += 1
         if fixed is not None and plain is not None and not torch.equal(fixed, plain):
@@ -79,43 +56,19 @@ def force_quantum(model: nn.Module, example_inputs: torch.Tensor, round_to: int,
                   root_widths: dict[str, int], wanted_widths: dict[str, int],
                   ignored_layers: list[nn.Module],
                   verbose: bool = True) -> list[tuple[str, int, int]]:
-    """Prune the groups the CLIFF dropped down to exactly ``round_to``.
+    """Prune to exactly ``round_to`` channels each group that pruning left at full width
+    because its kept width rounded down to 0.
 
-    The cliff: Torch-Pruning rounds the number of channels a group should KEEP down to a
-    multiple of ``round_to``; when that lands on 0 it asks to delete the whole layer, the
-    over-prune check refuses, and the group is dropped -- leaving the layer at its ORIGINAL
-    width with no log line.  A 16-channel conv therefore comes back at 16 under round_to=8,
-    although 8 is a legal width.  Those 16 channels are an artefact of how the library gives
-    up, not a consequence of the alignment constraint; this function removes that artefact.
+    A conv is selected when all of these hold:
 
-    Only the CLIFF is removable.  ``model.2.m.0.cv1`` is 8 channels wide, so with the quantum at
-    8 its only smaller legal width is 0: that layer is the FLOOR, it is arithmetic rather than an
-    artefact, and it stays.  The condition below is therefore ``root > round_to``, not ``root >=``.
+        pruned width == original width
+        and original width > round_to
+        and wanted width < round_to     (from ``wanted_widths``, a round_to=1 prune)
 
-    Implemented through DepGraph directly rather than through ``pruning_ratio_dict`` on purpose:
-    under ``isomorphic=True`` the per-scope target ratio is read from the first record in the
-    scope, so a per-module ratio would either leak onto its scope-mates or be ignored, and which
-    one it does is an internal detail.  Pruning the group explicitly is verifiable by printing
-    the widths afterwards.
+    ``wanted_widths`` is required: without it, layers the pruner simply did not touch
+    could not be told apart from layers it skipped.
 
-    ⚠️ ``wanted_widths`` IS REQUIRED AND THE FUNCTION IS WRONG WITHOUT IT.  "Still at its
-    original width" alone only yields candidates with false positives: a layer the global
-    threshold simply never touched looks identical, in the pruned model, to a layer the cliff
-    dropped, and forcing such a layer (e.g. ``model.10.cv1`` from 128 channels to 8) produces a
-    model that cannot run a forward pass at all.  The pruned model alone cannot tell the two
-    apart; the round_to=1 reference widths can:
-
-        cliff  ==  (pruned width == original width)          # nothing was removed
-                   and (original width > round_to)           # a smaller legal width exists
-                   and (wanted width < round_to)             # and the ranking wanted fewer than
-                                                             # the quantum, i.e. it rounded to 0
-
-    The third clause is what rejects an untouched wide layer: if round_to=1 wants e.g. 31 of 32
-    channels, that is nowhere near the quantum, so the layer is untouched rather than skipped.
-    A real cliff looks like round_to=1 wanting e.g. 3 or 6 channels of a 16-wide conv -- below
-    the quantum of 8.
-
-    Returns the list of ``(name, from, to)`` actually changed, so the caller can assert on it.
+    Returns the list of ``(name, from, to)`` changed.
     """
     imp_fn = tp.importance.GroupMagnitudeImportance(p=2)
     ignored_ids = set()
@@ -132,7 +85,7 @@ def force_quantum(model: nn.Module, example_inputs: torch.Tensor, round_to: int,
                 continue
             root = root_widths.get(name, 0)
             want = wanted_widths.get(name, root)
-            # the cliff signature -- all three clauses, see the docstring
+            # selection rule, see the docstring
             if (mod.out_channels == root and root > round_to and root % round_to == 0
                     and want < round_to):
                 if any(c[0] == name for c in changed):
@@ -159,8 +112,7 @@ def force_quantum(model: nn.Module, example_inputs: torch.Tensor, round_to: int,
     if verbose and not changed:
         print("  force_quantum: no cliff-skipped group found -- nothing to force")
     if changed:
-        # A forward pass costs a second and turns a broken prune (e.g. one that cut into an
-        # attention group) into a loud error instead of a checkpoint that cannot run.
+        # Run a forward pass to fail early on a broken prune.
         with torch.no_grad():
             model(example_inputs)
     return changed
@@ -168,47 +120,20 @@ def force_quantum(model: nn.Module, example_inputs: torch.Tensor, round_to: int,
 
 def build_ignored_layers(model: nn.Module, head_mode: str = "dw_free",
                          protect_front: int = 0) -> list[nn.Module]:
-    """Collect the modules Torch-Pruning must not use as pruning-group roots.
+    """Collect the modules Torch-Pruning must not prune.
 
-    ``head_mode`` (effects described for yolo26n @320 at a 30% channel ratio):
+    ``head_mode``:
 
-    * ``"frozen"`` -- ignore the whole Detect.  Looks like the safe choice but has a
-      side effect: ``cv3[i][0][0]`` is a **DWConv**, and a depthwise conv ties its input
-      channels to its output channels, so it lands on the *out-channel* side of the
-      group rooted at the neck output.  TP's ``get_all_groups`` drops an entire group if
-      any out-channel member is ignored -- so freezing the whole head also freezes
-      layers 16/19/22, i.e. the P3/P4/P5 neck outputs (64/128/256 channels): those three
-      stay at their original widths.
+    * ``"frozen"`` -- ignore the whole Detect head. Because the head's depthwise convs are
+      tied to the neck outputs, the P3/P4/P5 neck outputs also keep their widths.
+    * ``"dw_free"`` -- ignore every head conv except the depthwise ones, so head widths are
+      kept while the neck outputs can still be pruned.
+    * ``"intermediates"`` -- ignore only the final conv of each head branch.
 
-    * ``"dw_free"`` -- ignore every conv in the head EXCEPT the depthwise ones.  All head
-      intermediate widths (c2=16, c3=80) are preserved, while the DWConvs are free to
-      follow the neck, so layers 16/19/22 stay prunable.  Best of both.
+    Attention modules are always ignored: their head sizes are fixed integers, so pruning
+    their convs would break the reshape in forward.
 
-    * ``"intermediates"`` -- ignore only the final 1x1 conv of each branch, as
-      xuexiren/yolo-prune does.  Consequence at 30%: every scale's box tower first conv
-      drops 16 -> 8, and P4's classification tower narrows to 40 channels feeding an
-      80-class output.  Not recommended.
-
-    Why PSABlock.attn is ALWAYS ignored, in every mode:
-    ``Attention`` freezes ``num_heads`` / ``key_dim`` / ``head_dim`` as plain Python ints
-    at construction and then does
-    ``qkv.view(B, num_heads, key_dim*2 + head_dim, N)`` in forward.  Torch-Pruning
-    reshapes the qkv conv weight but has no way to know those three ints must change with
-    it, so any pruning there produces a shape error -- and ``self.scale = key_dim**-0.5``
-    would be wrong even if you fixed the view by hand.  YOLOv8 never hit this because it
-    has no attention at all; C2PSA/PSABlock arrived with YOLO11.
-
-    ``protect_front=K`` additionally ignores every Conv2d in the first K backbone blocks,
-    i.e. ``model.model[0] .. model.model[K-1]``, so those narrow, high-resolution layers keep
-    their original widths (e.g. the stem stays ``3 -> 16`` instead of being cut to ``3 -> 3``).
-    A ``round_to`` floor only holds a layer whose original width already equals the quantum;
-    a wider front layer such as ``model.1`` (32 channels) is still pruned unless protected.
-
-    Note on semantics: TP's ``get_all_groups`` drops an ENTIRE group if any member is in
-    ``ignored_layers`` *on its out-channel side*.  Ignoring the whole Detect is still safe
-    because the head's first convs consume neck outputs as *in*-channel dependencies,
-    which do not trigger that rule -- so the neck still gets pruned and the head's input
-    widths simply follow.
+    ``protect_front=K`` also ignores every Conv2d in the first K backbone blocks.
     """
     valid = {"frozen", "dw_free", "intermediates"}
     if head_mode not in valid:
@@ -223,9 +148,7 @@ def build_ignored_layers(model: nn.Module, head_mode: str = "dw_free",
             if head_mode == "frozen":
                 ignored.append(m)
             elif head_mode == "dw_free":
-                # Every conv in the head except the depthwise ones, which must stay free
-                # to follow the neck (see the docstring).  A DWConv wraps exactly one
-                # nn.Conv2d, so excluding by identity is enough.
+                # Every head conv except the depthwise ones (see the docstring).
                 dw_ids = {id(dw.conv) for dw in m.modules() if isinstance(dw, DWConv)}
                 for sub in m.modules():
                     if isinstance(sub, nn.Conv2d) and id(sub) not in dw_ids:
@@ -273,21 +196,8 @@ def build_ignored_layers(model: nn.Module, head_mode: str = "dw_free",
 
 def accumulate_detection_grads(model, data: str, imgsz: int, n_batches: int = 32,
                                batch: int = 16, device: str = "cuda:0", workers: int = 8):
-    """Populate .grad on every parameter with the accumulated DETECTION loss gradient.
-
-    GroupTaylorImportance scores a channel by |w * dL/dw| summed over its group, so unlike
-    magnitude it needs a task and data: magnitude scores a weight without knowing what it is
-    FOR, Taylor asks how much the detection loss would move.
-
-    ⚠️ Stock GroupTaylorImportance's BatchNorm branch compares the wrong function object, so
-    BN gamma contributes nothing to the score ("Taylor, conv term only").  Use
-    ``importance="taylor_bnfix"`` (``BNFixedGroupTaylor``) for the full criterion.
-
-    Isomorphic Pruning does the analogous thing on ImageNet with cross-entropy over 100
-    batches of 64; we use the real v8DetectionLoss over n_batches x batch COCO images.
-
-    Gradients are accumulated (never zeroed between batches) for a lower-variance estimate,
-    exactly as in the original.
+    """Fill ``.grad`` on every parameter with the detection-loss gradient accumulated over
+    ``n_batches`` batches, for Taylor importance. Returns the model on CPU in eval mode.
     """
     from ultralytics.cfg import get_cfg
     from ultralytics.data.build import build_dataloader, build_yolo_dataset
@@ -296,20 +206,15 @@ def accumulate_detection_grads(model, data: str, imgsz: int, n_batches: int = 32
 
     cfg = get_cfg(DEFAULT_CFG, {"imgsz": imgsz, "task": "detect", "mode": "train",
                                 "data": data, "batch": batch,
-                                # augmentation off: the importance estimate should describe
-                                # the model on the data it will be evaluated on, not on
-                                # mosaics it never sees at deployment
+                                # augmentation off
                                 "mosaic": 0.0, "mixup": 0.0, "copy_paste": 0.0,
                                 "scale": 0.0, "translate": 0.0, "fliplr": 0.0, "erasing": 0.0})
     info = check_det_dataset(data)
     ds = build_yolo_dataset(cfg, info["train"], batch, info, mode="val", rect=False, stride=32)
     dl = build_dataloader(ds, batch, workers, shuffle=True, rank=-1)
 
-    # train() is required -- Detect.forward only returns the dict the loss needs in training
-    # mode -- but it also puts BatchNorm into "use batch statistics AND update the running
-    # ones", so merely measuring gradients would silently re-estimate every running_mean and
-    # running_var on this calibration set.  Put the BN layers back into eval so the pass is
-    # read-only.
+    # train() is needed for the loss outputs; BatchNorm stays in eval so its running
+    # statistics are not updated.
     model = model.to(device).train()
     for m in model.modules():
         if isinstance(m, nn.modules.batchnorm._BatchNorm):
@@ -319,7 +224,7 @@ def accumulate_detection_grads(model, data: str, imgsz: int, n_batches: int = 32
         prm.grad = None
     model.args = cfg
     if hasattr(model, "criterion"):
-        model.criterion = None          # rebuild against the current (already-pruned) head
+        model.criterion = None          # rebuild for the current head
 
     seen = 0
     for i, b in enumerate(dl):
@@ -345,40 +250,21 @@ def build_pruner(
     round_to: int = 8,
     importance: str = "magnitude",
 ) -> tp.pruner.GroupNormPruner:
-    """Isomorphic + global group-L2 pruner.
+    """Build an isomorphic, global group pruner with the chosen importance criterion.
 
-    Both ``isomorphic`` and ``global_pruning`` must be True.  Scope assignment is an
-    if/elif -- ``isomorphic`` short-circuits the ``global_pruning`` branch -- but channel
-    *selection* still reads ``global_pruning``::
-
-        if self.global_pruning:
-            _pruning_indices = (imp <= thres).nonzero().view(-1)
-        else:
-            _pruning_indices = topk_indices
-
-    and ``topk_indices`` was computed over the whole scope's concatenated importances, so
-    indexing one group's channels with them would be misaligned.
-
-    ``round_to`` keeps every surviving width a multiple of ``round_to``.  It is not needed for
-    Vela compatibility: Vela places aligned and unaligned models identically (no operator
-    refused, none moved to the CPU); unaligned widths only cost some Flash through less
-    efficient weight encoding.
-
-    ⚠️ With ``round_to > 1``, a group whose kept width rounds down to 0 is silently left at its
-    ORIGINAL width (the "cliff", see ``force_quantum``).  If you want a narrow layer such as
-    the stem kept at full width, protect it explicitly with ``protect_front`` instead of
-    relying on that rounding behaviour.
+    ``isomorphic`` and ``global_pruning`` must both be True; with isomorphic alone the
+    channel selection is misaligned. ``round_to`` keeps every pruned width a multiple of
+    ``round_to``; a group whose kept width rounds to 0 is left unpruned (see
+    ``force_quantum``).
     """
     if importance == "magnitude":
         imp = tp.importance.GroupMagnitudeImportance(p=2)
     elif importance == "taylor":
-        # Requires .grad to be populated first -- see accumulate_detection_grads.
-        # ⚠️ This class's BatchNorm branch compares the wrong function object, so BN gamma
-        # contributes nothing ("Taylor, conv term only").  Left unpatched on purpose; use
-        # 'taylor_bnfix' for the corrected criterion.
+        # Requires .grad (see accumulate_detection_grads). Omits the BatchNorm term;
+        # use 'taylor_bnfix' to include it.
         imp = tp.importance.GroupTaylorImportance()
     elif importance == "taylor_bnfix":
-        # BN term repaired -- see BNFixedGroupTaylor's docstring.
+        # See BNFixedGroupTaylor.
         gn = [n for n, m in model.named_modules() if isinstance(m, nn.GroupNorm)]
         assert not gn, (
             "BNFixedGroupTaylor rebinds prune_groupnorm_out_channels, which would leave these "
@@ -386,25 +272,10 @@ def build_pruner(
         )
         imp = BNFixedGroupTaylor()
     elif importance == "activation":
-        # ActivationImportance hooks every conv and scores its INPUT channels by
-        # ``input.abs().mean((0, 2, 3))`` -- a per-channel E[|x|] collected over whatever data
-        # you push through.  No weights, no gradients: it asks "how big is the signal this
-        # channel actually carries", not "how big are its weights" (magnitude) or "how much
-        # would the loss move" (Taylor).  The idea mirrors activation-aware LLM quantisation:
-        # a small weight is not safe to drop if the activation multiplying it is large.
-        #
-        # ⚠️ Needs a forward pass over calibration data (hence --calib-*), but NO backward
-        # pass, so it is cheaper than the Taylor criteria.
+        # Scores channels by mean |activation| on calibration data (forward passes only).
         imp = tp.importance.ActivationImportance()
     elif importance == "lamp":
-        # LAMP (Lee et al., ICLR 2021, arXiv 2010.07611) scores a weight by
-        # w^2 / sum_{v >= u} w^2 within its own layer, which guarantees at least one survivor
-        # per layer -- aimed at "a global threshold treats small layers unfairly".  Caveats:
-        #   * the original paper is UNSTRUCTURED.  Torch-Pruning keeps the two-level shape
-        #     and swaps layer->dependency group and connection->channel, so this is an
-        #     adaptation of the method to structured pruning.
-        #   * in Torch-Pruning LAMP is a NORMALIZER, not a separate score, so this is
-        #     group-L2 magnitude with lamp normalisation rather than a different measurement.
+        # Group-L2 magnitude with LAMP normalization within each group.
         imp = tp.importance.LAMPImportance(p=2)
     else:
         raise ValueError(
@@ -419,14 +290,13 @@ def build_pruner(
         global_pruning=True,
         round_to=round_to,
         pruning_ratio=pruning_ratio,
-        iterative_steps=1,          # outer python loop owns the iteration count
+        iterative_steps=1,
         ignored_layers=ignored_layers,
     )
 
 
 def layer_widths(model: nn.Module) -> list[tuple[str, int, int]]:
-    """(name, in_channels, out_channels) for every Conv2d -- for spotting pathologies
-    such as the stem being pruned 16 -> 4, and for checking round_to actually applied."""
+    """(name, in_channels, out_channels) for every Conv2d."""
     return [
         (name, m.in_channels, m.out_channels)
         for name, m in model.named_modules()

@@ -3,8 +3,8 @@
 Why not the TFLite interpreter: a Vela-compiled model cannot be allocated on a PC
 ("unresolved custom op: ethos-u"), and this tool must run on a plain Windows Python with
 no TensorFlow.  The flatbuffer itself is still perfectly readable, and Vela keeps the
-model's input/output tensors (shape + quantisation) intact, so we read them straight
-from the file that will actually be flashed.
+model's input/output tensors (shape + quantisation) intact, so they are read straight
+from the file that will be flashed.
 
 Only these schema fields are touched (tensorflow/lite/schema/schema.fbs):
   Model:        1 operator_codes, 2 subgraphs

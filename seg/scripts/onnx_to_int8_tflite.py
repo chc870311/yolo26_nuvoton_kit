@@ -1,21 +1,11 @@
 #!/usr/bin/env python
-"""ONNX -> full-INT8 TFLite, driving the quantizer ourselves.
+"""Convert ONNX to a fully INT8-quantized TFLite model.
 
-Runs in the EXPORT env (yolo26_export).
+onnx2tf builds the Keras model, then TFLiteConverter quantizes it with the calibration
+data.  (``onnx2tf -oiqt`` fails on models with depthwise convs, so it is not used.)
 
-Why not just ``onnx2tf -oiqt``:
-onnx2tf's INT8 path reloads its own SavedModel, but it refuses to write a SavedModel for
-any graph containing GroupConvolution -- and YOLO26 has depthwise convs in ``Detect.cv3``
-(``DWConv(x, x, 3)``) and in ``Attention.pe``.  So the CLI emits float32 / float16 /
-dynamic-range TFLite and then dies with
-``OSError: SavedModel file does not exist``.
-
-YOLOv8 never hit this (its head has no depthwise; DWConv in cv3 arrived with YOLO11),
-which is why the OpenNuvoton/ML_YOLO recipe works there and not here.
-
-``onnx2tf.convert()`` returns the Keras model, so we take that and run
-``TFLiteConverter.from_keras_model`` with our own representative dataset.  Same result,
-no SavedModel round-trip, and we control the quantization spec explicitly.
+    python scripts/onnx_to_int8_tflite.py --onnx model.onnx --calib calib.npy \
+        --out model_full_integer_quant.tflite
 """
 
 from __future__ import annotations
@@ -31,12 +21,9 @@ def main():
     ap.add_argument("--onnx", required=True)
     ap.add_argument("--calib", required=True, help=".npy of shape (N,H,W,3) float32 in [0,1]")
     ap.add_argument("--out", required=True,
-                    help="use the *_full_integer_quant.tflite convention: this produces the "
-                         "same thing onnx2tf -oiqt would call by that name -- int8 weights, "
-                         "int8 activations, int8 input AND output, zero float tensors")
+                    help="output .tflite path, conventionally *_full_integer_quant.tflite")
     ap.add_argument("--per-tensor", action="store_true",
-                    help="force per-tensor weight quantization (Vela fallback; per-channel "
-                         "is allowed for CONV_2D/DEPTHWISE_CONV_2D/FULLY_CONNECTED/TRANSPOSE_CONV)")
+                    help="use per-tensor instead of per-channel weight quantization")
     ap.add_argument("--io-dtype", choices=["int8", "uint8", "float32"], default="int8")
     args = ap.parse_args()
 
@@ -51,7 +38,7 @@ def main():
     keras_model = onnx2tf.convert(
         input_onnx_file_path=args.onnx,
         output_folder_path=str(work),
-        output_integer_quantized_tflite=False,   # we quantize ourselves
+        output_integer_quantized_tflite=False,   # quantized below
         not_use_onnxsim=True,
         copy_onnx_input_output_names_to_tflite=True,
         verbosity="error",
@@ -80,7 +67,7 @@ def main():
     out.write_bytes(blob)
     print(f"wrote {out}  ({len(blob)/1e6:.2f} MB)")
 
-    # ---- report what actually landed in the graph -------------------------------
+    # ---- report the converted graph ----------------------------------------------
     interp = tf.lite.Interpreter(model_path=str(out))
     interp.allocate_tensors()
     print("\ninputs:")
@@ -96,7 +83,7 @@ def main():
     ops = collections.Counter(op["op_name"] for op in interp._get_ops_details())
     print(f"\ntflite ops ({sum(ops.values())} nodes): {dict(sorted(ops.items(), key=lambda kv: -kv[1]))}")
 
-    # Prove it really is FULL integer quantization, not merely int8 I/O around a float core.
+    # Check that no float tensors remain inside the graph.
     dts = collections.Counter(np.dtype(d["dtype"]).name for d in interp.get_tensor_details())
     print(f"tensor dtypes: {dict(dts)}")
     floats = [d["name"] for d in interp.get_tensor_details()

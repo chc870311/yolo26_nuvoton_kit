@@ -1,19 +1,9 @@
 #!/usr/bin/env python
-"""Compare the firmware's C++ pre/post-processing with the server's PC references.
+"""PC reference decode and NMS (ref_detect, ref_segment) used by tools/parity_check.py.
 
-    python tests/host/compare_reference.py --project <generated project dir> [--seeds 20]
-
-Needs numpy + opencv (only this test does; gen_project.py is stdlib-only) and g++/gcc on
-PATH (e.g. w64devkit).  No board, no TensorFlow: the model outputs are synthetic int8
-tensors with the real shapes and quantisation of the generated model, which is what the
-post-processor consumes.
-
-The reference side imports the server's own helpers (anchors_for, nms, dfl_expect,
-letterbox) from the deploy checkout's tools/ and transcribes their main loops line by
-line (eval_tflite.py L145-170 / postprocess_reference.py L256-309).  The one deliberate
-change: candidates are ordered with a STABLE sort, as the firmware does.  numpy's default
-argsort breaks score ties arbitrarily, and int8 logits tie often, so without this the two
-sides could keep different -- equally valid -- boxes among exact ties.
+The reference follows the PC implementation in detect/scripts/eval_tflite.py and
+seg/scripts/eval_seg_int8.py, with one difference: candidates are ordered with a stable sort,
+as the firmware does, so ties between equal int8 scores resolve the same way on both sides.
 """
 
 from __future__ import annotations
@@ -36,8 +26,7 @@ TOOL = HERE.parent.parent
 
 
 def load_module(path: Path):
-    # the reference lives in the deploy checkout's tools/, which the server owns:
-    # do not leave a __pycache__ behind in it
+    # import without leaving a __pycache__ next to the reference script
     old = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
     try:
@@ -174,7 +163,7 @@ def level_rows(outs, o, L):
 
 # ---------------------------------------------------------------------- references
 def ref_detect(ev, dep, outs, conf, iou, max_det, cap, agnostic=False):
-    """eval_tflite.py L145-170 (class-aware NMS via the 8192 offset)."""
+    """Detect reference decode + NMS (class-aware NMS via the 8192 offset)."""
     if dep.decoded is not None:
         return ref_detect_decoded(ev, dep, outs, conf, iou, max_det, cap, agnostic)
     anchors = ev.anchors_for(dep.input_w)
@@ -203,10 +192,8 @@ def ref_detect(ev, dep, outs, conf, iou, max_det, cap, agnostic=False):
 
 
 def ref_segment(pr, dep, outs, conf, iou, max_det, cap, with_cls=False, agnostic=True):
-    """postprocess_reference.py L256-309, returning the kept boxes and the union mask (and,
-    with_cls, each box's best class: the hair reference has one class and never needed it;
-    multi-class COCO-seg boards report it).  agnostic=False: per-class NMS, as
-    eval_seg_coco_int8.py (COCO-seg accuracy_pc) does it."""
+    """Segment reference decode + NMS, returning the kept boxes and the union mask (and,
+    with with_cls, each box's best class).  agnostic=False: per-class NMS."""
     imgsz = dep.input_w
     anchors = pr.anchors_for(imgsz)
     reg_max = 1

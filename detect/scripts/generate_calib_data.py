@@ -1,20 +1,10 @@
 #!/usr/bin/env python
-"""Build the INT8 calibration tensor for onnx2tf.
+"""Build the INT8 calibration data (.npy) for onnx_to_int8_tflite.py.
 
-Written to be run in the TRAINING env (needs ultralytics' LetterBox so the calibration
-images go through exactly the same preprocessing as validation); the resulting .npy is
-then consumed by onnx2tf in the export env.
+    python scripts/generate_calib_data.py --img-dir images/ --imgsz 320 -o calib.npy
 
-Output: float32 NHWC in [0, 1], shape (N, imgsz, imgsz, 3), RGB.
-That matches the ONNX graph's expected input (ultralytics divides by 255), so the
-onnx2tf mean/std arguments stay identity:
-
-    onnx2tf -i model.onnx -oiqt -cind images calib.npy "[[[[0,0,0]]]]" "[[[[1,1,1]]]]"
-
-Calibration should mirror deployment.  If the board's ISP produces its 320x320 frames with
-a different resampler than cv2, regenerate this from frames captured through the real
-device pipeline: the quantization ranges are set from these images, and a preprocessing
-mismatch costs INT8 accuracy without any error.
+Images are letterboxed as in validation and saved as float32 RGB NHWC in [0, 1],
+shape (N, imgsz, imgsz, 3). Use images that resemble what the device will see.
 """
 
 from __future__ import annotations
@@ -31,8 +21,7 @@ from ultralytics.data.augment import LetterBox
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--img-dir", required=True,
-                    help="校準影像的目錄。必填 —— 校準資料決定量化的動態範圍,"
-                         "用錯資料集會安靜地讓 INT8 掉分")
+                    help="directory of calibration images (*.jpg)")
     ap.add_argument("--imgsz", type=int, default=320)
     ap.add_argument("--n-img", type=int, default=300)
     ap.add_argument("--seed", type=int, default=0)

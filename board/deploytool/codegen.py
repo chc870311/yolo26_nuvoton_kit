@@ -50,7 +50,7 @@ class FirmwareConfig:
     uart_baud: int = 115200
     stream_every: int = 0                # live view: send every Nth frame (0 = off)
     stream_step: int = 2                 # live view: frame subsampling (2 = 160x120)
-    parity_rx: bool = False              # parity server: frames arrive over the UART
+    parity_rx: bool = False              # parity mode: frames arrive over the UART
     fast_kernels: bool = True            # y26_kernels.cpp BATCH_MATMUL / TRANSPOSE
     op_profile: bool = False             # per-operator timing on the UART
 

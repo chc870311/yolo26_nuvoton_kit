@@ -1,8 +1,6 @@
 """YOLO26n structured pruning for Nuvoton M55M1 (Cortex-M55 + Ethos-U55-256).
 
-Pinned to a specific ultralytics release on purpose: this package monkey-patches
-``Detect.forward``, ``BaseTrainer.save_model`` and ``DetectionTrainer.get_model``, all of
-which are internal APIs with no stability guarantee.
+Requires a specific ultralytics version because it patches ultralytics internals.
 """
 
 from __future__ import annotations

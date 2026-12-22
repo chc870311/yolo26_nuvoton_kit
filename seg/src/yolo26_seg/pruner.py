@@ -1,10 +1,4 @@
-"""Torch-Pruning setup for YOLO26-seg.
-
-Copied from detect/src/yolo26_prune/pruner.py.  ``build_pruner`` and ``layer_widths`` are
-unchanged -- the isomorphic + global group-L2 setup carries over as-is.  Only ``build_ignored_layers`` needed segmentation work,
-for the reason spelled out in its docstring: the mask coefficients and the prototypes are
-multiplied OUTSIDE the graph, so DepGraph cannot see that their widths must match.
-"""
+"""Torch-Pruning setup for YOLO26-seg: ignored layers, importance and the pruner itself."""
 
 from __future__ import annotations
 
@@ -28,48 +22,23 @@ def build_ignored_layers(model: nn.Module, head_mode: str = "dw_free") -> list[n
 
     ``head_mode``:
 
-    * ``"frozen"`` -- ignore the whole Detect.  Looks like the safe choice but has a
-      side effect: ``cv3[i][0][0]`` is a **DWConv**, and a depthwise conv ties its input
-      channels to its output channels, so it lands on the *out-channel* side of the
-      group rooted at the neck output.  TP's ``get_all_groups`` drops an entire group if
-      any out-channel member is ignored -- so freezing the whole head also freezes
-      layers 16/19/22, i.e. the P3/P4/P5 neck outputs (64/128/256 channels): those three
-      stay at their original widths.
+    * ``"frozen"`` -- ignore the whole head.  Because the head's depthwise convs are tied
+      to the neck outputs, this also keeps the P3/P4/P5 neck outputs at full width.
 
-    * ``"dw_free"`` -- ignore every conv in the head EXCEPT the depthwise ones.  All head
-      intermediate widths (c2=16, c3=80) are preserved, while the DWConvs are free to
-      follow the neck, so layers 16/19/22 stay prunable.
+    * ``"dw_free"`` -- ignore every head conv except the depthwise ones, so head widths are
+      kept while the neck outputs stay prunable.
 
-    * ``"dw_free_strict"`` / ``"dw_free_proto"`` -- dw_free variants for the prototype
-      branch; see the comment at the top of the function body.  prune.py defaults to
-      dw_free_proto.
+    * ``"dw_free_strict"`` -- dw_free, and also keep ``proto.upsample`` (ConvTranspose2d).
 
-    * ``"intermediates"`` -- ignore only the final 1x1 conv of each branch, as
-      xuexiren/yolo-prune does.  The head's internal towers then get pruned too (e.g. a
-      box tower's first conv 16 -> 8).  Not recommended.
+    * ``"dw_free_proto"`` -- dw_free, but the prototype branch is prunable, except
+      ``proto.cv3`` and the training-only ``semseg``.  Default in prune.py.
 
-    Why PSABlock.attn is ALWAYS ignored, in every mode:
-    ``Attention`` freezes ``num_heads`` / ``key_dim`` / ``head_dim`` as plain Python ints
-    at construction and then does
-    ``qkv.view(B, num_heads, key_dim*2 + head_dim, N)`` in forward.  Torch-Pruning
-    reshapes the qkv conv weight but has no way to know those three ints must change with
-    it, so any pruning there produces a shape error -- and ``self.scale = key_dim**-0.5``
-    would be wrong even if you fixed the view by hand.  YOLOv8 never hit this because it
-    has no attention at all; C2PSA/PSABlock arrived with YOLO11.
+    * ``"intermediates"`` -- ignore only the final conv of each head branch, so the head's
+      internal convs are pruned too.
 
-    Note on semantics: TP's ``get_all_groups`` drops an ENTIRE group if any member is in
-    ``ignored_layers`` *on its out-channel side*.  Ignoring the whole Detect is still safe
-    because the head's first convs consume neck outputs as *in*-channel dependencies,
-    which do not trigger that rule -- so the neck still gets pruned and the head's input
-    widths simply follow.
+    In every mode the attention blocks are ignored: ``Attention`` stores its head sizes as
+    plain ints, so pruning its channels would break its reshape.
     """
-    # Two dw_free variants for the prototype branch:
-    #   dw_free_strict -- dw_free, but nn.ConvTranspose2d is frozen too, so proto.upsample is
-    #                     protected like every other head conv.
-    #   dw_free_proto  -- dw_free, but every conv in proto that ships to the board is left
-    #                     prunable.  The pins below still hold proto.cv3 (its width must equal
-    #                     cv4's nm) and semseg[-1]; the rest of semseg stays frozen because it
-    #                     is training-only and never reaches the board.
     valid = {"frozen", "dw_free", "intermediates", "dw_free_strict", "dw_free_proto"}
     if head_mode not in valid:
         raise ValueError(f"head_mode must be one of {sorted(valid)}, got {head_mode!r}")
@@ -84,10 +53,8 @@ def build_ignored_layers(model: nn.Module, head_mode: str = "dw_free") -> list[n
                 ignored.append(m)
             elif head_mode in ("dw_free", "dw_free_strict", "dw_free_proto"):
                 dw_ids = {id(dw.conv) for dw in m.modules() if isinstance(dw, DWConv)}
-                # nn.Conv2d only -- so proto.upsample, an nn.ConvTranspose2d (NOT a Conv2d
-                # subclass), is never ignored and gets pruned.  Keep it that way: its output is
-                # the largest tensor in the model (80x80 at 320).  Do not widen the isinstance;
-                # use dw_free_strict if you want proto.upsample protected.
+                # ConvTranspose2d is not a Conv2d subclass, so proto.upsample stays prunable
+                # unless dw_free_strict is chosen.
                 kinds = ((nn.Conv2d, nn.ConvTranspose2d) if head_mode == "dw_free_strict"
                          else (nn.Conv2d,))
                 free_ids: set[int] = set()
@@ -110,19 +77,9 @@ def build_ignored_layers(model: nn.Module, head_mode: str = "dw_free") -> list[n
                         ignored.append(block[-1] if isinstance(block, nn.Sequential) else block)
                         n_head_conv += 1
 
-            # ---- SEGMENTATION-ONLY PINS, applied in EVERY mode -----------------------
-            # "frozen" and "dw_free" already sweep these up, but "intermediates" does not,
-            # and the failure it produces is silent, so pin them explicitly.
-            #
-            # The mask is `sigmoid(coef @ proto)`: cv4 emits nm=32 coefficients per anchor
-            # and proto.cv3 emits nm=32 prototype planes, and the two are multiplied.  That
-            # multiply is NOT in the graph -- it happens on the Cortex-M55, by design (the
-            # U55 MAC array only convolves against constant weights).  So DepGraph has no
-            # edge between them and will happily prune cv4 to 24 and proto.cv3 to 16.
-            # Nothing raises; the exported model is simply wrong.
-            #
-            # proto.semseg's last conv emits nc channels for the auxiliary semantic loss and
-            # is pinned for the same reason a class head is: its width IS the class count.
+            # Segmentation pins, applied in every mode.  The mask is sigmoid(coef @ proto),
+            # computed outside the graph, so the pruner cannot see that proto.cv3's width must
+            # match the nm coefficients.  semseg[-1] outputs nc channels.
             if isinstance(m, Segment):
                 proto = getattr(m, "proto", None)
                 pins = []
@@ -156,18 +113,9 @@ def build_ignored_layers(model: nn.Module, head_mode: str = "dw_free") -> list[n
 
 def accumulate_detection_grads(model, data: str, imgsz: int, n_batches: int = 32,
                                batch: int = 16, device: str = "cuda:0", workers: int = 8):
-    """Populate .grad on every parameter with the accumulated DETECTION loss gradient.
+    """Populate .grad on every parameter with the detection loss gradient, for Taylor importance.
 
-    GroupTaylorImportance scores a channel by |w * dL/dw| summed over its group, so unlike
-    magnitude it needs a task and data.  Which task matters here: the whole reason to try
-    Taylor is that magnitude scores a weight without knowing what it is FOR, and a detector's
-    early high-resolution layers carry small-object evidence that is cheap in L2 norm.
-
-    Isomorphic Pruning does the analogous thing on ImageNet with cross-entropy over 100
-    batches of 64; this uses the real v8DetectionLoss over n_batches x batch images of ``data``.
-
-    Gradients are accumulated (never zeroed between batches) for a lower-variance estimate,
-    exactly as in the original.
+    Gradients are accumulated over ``n_batches`` batches of ``data`` without zeroing.
     """
     from ultralytics.cfg import get_cfg
     from ultralytics.data.build import build_dataloader, build_yolo_dataset
@@ -176,20 +124,15 @@ def accumulate_detection_grads(model, data: str, imgsz: int, n_batches: int = 32
 
     cfg = get_cfg(DEFAULT_CFG, {"imgsz": imgsz, "task": "detect", "mode": "train",
                                 "data": data, "batch": batch,
-                                # augmentation off: the importance estimate should describe
-                                # the model on the data it will be evaluated on, not on
-                                # mosaics it never sees at deployment
+                                # augmentation off
                                 "mosaic": 0.0, "mixup": 0.0, "copy_paste": 0.0,
                                 "scale": 0.0, "translate": 0.0, "fliplr": 0.0, "erasing": 0.0})
     info = check_det_dataset(data)
     ds = build_yolo_dataset(cfg, info["train"], batch, info, mode="val", rect=False, stride=32)
     dl = build_dataloader(ds, batch, workers, shuffle=True, rank=-1)
 
-    # train() is required -- Detect.forward only returns the dict the loss needs in training
-    # mode -- but it also puts BatchNorm into "use batch statistics AND update the running
-    # ones", so merely measuring gradients would silently re-estimate every running_mean and
-    # running_var on this calibration set.  Put the BN layers back into eval so the pass is
-    # read-only.
+    # Training mode is needed for the loss, but BatchNorm is kept in eval so its running
+    # statistics are not changed.
     model = model.to(device).train()
     for m in model.modules():
         if isinstance(m, nn.modules.batchnorm._BatchNorm):
@@ -227,24 +170,10 @@ def build_pruner(
 ) -> tp.pruner.GroupNormPruner:
     """Isomorphic + global group-L2 pruner.
 
-    Both ``isomorphic`` and ``global_pruning`` must be True.  Scope assignment is an
-    if/elif -- ``isomorphic`` short-circuits the ``global_pruning`` branch -- but channel
-    *selection* still reads ``global_pruning``::
+    ``isomorphic`` and ``global_pruning`` must both be True for channel selection to line
+    up with the scope's importances.
 
-        if self.global_pruning:
-            _pruning_indices = (imp <= thres).nonzero().view(-1)
-        else:
-            _pruning_indices = topk_indices
-
-    and ``topk_indices`` was computed over the whole scope's concatenated importances, so
-    indexing one group's channels with them would be misaligned.
-
-    ``round_to`` keeps every surviving width a multiple of that value (8 here; prune.py's
-    ``--round-to`` defaults to 1).  Vela compiles unaligned widths without CPU fallback, but
-    its weight encoding is less efficient on them, so Flash grows slightly.  Vela stores SRAM
-    feature maps in 16-channel units, so 16 is the alignment that can matter for SRAM on this
-    part; 8 is not special here (NVIDIA's multiple-of-8 rule, which Torch-Pruning's "4x or 8x"
-    advice cites, is for FP16 tensor cores).
+    ``round_to`` keeps every surviving width a multiple of that value.
     """
     if importance == "magnitude":
         imp = tp.importance.GroupMagnitudeImportance(p=2)
@@ -252,10 +181,7 @@ def build_pruner(
         # Requires .grad to be populated first -- see accumulate_detection_grads.
         imp = tp.importance.GroupTaylorImportance()
     elif importance == "lamp":
-        # tp.importance.LAMPImportance(p=2) IS GroupMagnitudeImportance(normalizer="lamp"), so
-        # this reuses the magnitude path and only swaps the normaliser.  LAMP divides out each
-        # layer's own scale before ranking, so narrow early layers stop being systematically
-        # ranked last (e.g. the stem).
+        # Magnitude normalised per layer, so narrow layers are not always ranked last.
         imp = tp.importance.GroupMagnitudeImportance(p=2, normalizer="lamp")
     else:
         raise ValueError(
@@ -275,8 +201,7 @@ def build_pruner(
 
 
 def layer_widths(model: nn.Module) -> list[tuple[str, int, int]]:
-    """(name, in_channels, out_channels) for every Conv2d -- for spotting pathologies
-    such as the stem being pruned 16 -> 4, and for checking round_to actually applied."""
+    """(name, in_channels, out_channels) for every Conv2d."""
     return [
         (name, m.in_channels, m.out_channels)
         for name, m in model.named_modules()

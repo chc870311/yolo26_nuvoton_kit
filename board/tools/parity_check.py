@@ -4,35 +4,34 @@
     python tools/parity_check.py --project builds\\seg_hair_320 ^
                                  --images <folder of test images> [--frame 320x320]
 
-The accuracy in manifest.json (accuracy_pc) was measured on the PC with the int8 .tflite.
-It carries over to the board only if the board produces the same numbers for the same
-input.  This checks that, end to end, for any number of images:
+The accuracy in manifest.json (accuracy_pc) comes from the int8 .tflite on the PC.  It
+carries over to the board only if the board produces the same numbers for the same input.
+This checks that, end to end, for any number of images:
 
-  1. generates a parity-server build of the project (gen_project.py --parity-rx, 921600 baud)
+  1. generates a parity build of the project (gen_project.py --parity-rx, 921600 baud)
      and flashes it once
   2. for every image: crops it to the frame size (--frame, default the project's camera
      size; cover + centre crop, the way a camera would frame it), quantises it to RGB565,
      sends it to the board over the UART; the board reports CRC-32s of the input tensor and
      every output tensor, a hex dump of the outputs, the detections and (segment) the union
      mask
-  3. runs the PC int8 .tflite (ai_edge_litert, the interpreter the server's references use)
-     on the same frame, through the same letterbox, twice:
-       - TFLite reference kernels : the board must match these BIT FOR BIT
-       - default kernels (XNNPACK): what accuracy_pc was measured with; reported as a delta
-     and compares input tensor, output tensors, detections (server's reference
-     post-processing) and the union mask
-  4. if <image>_mask.png sits next to the image (testdata/hair), also reports the mask IoU
-     against that ground truth for the board and for XNNPACK.  That is NOT a deployment error
-     -- it shows how much the kernel difference moves the accuracy on this image.
+  3. runs the PC int8 .tflite (ai_edge_litert) on the same frame, through the same
+     letterbox, twice:
+       - TFLite reference kernels : the board must match these bit for bit
+       - default kernels (XNNPACK): what accuracy_pc uses; reported as a delta
+     and compares input tensor, output tensors, detections (PC reference post-processing)
+     and the union mask
+  4. if <image>_mask.png sits next to the image, also reports the mask IoU against that
+     ground truth for the board and for XNNPACK.  This is not a deployment error; it shows
+     how much the kernel difference moves the accuracy on this image.
   5. writes <run>/<image>/parity.json + parity.png (board | PC reference | PC XNNPACK) and
      <run>/summary.json
 
 --frame 320x240 is what the camera produces (40 grey rows above and below in the model
-input); --frame 320x320 reproduces the server's evaluation framing for square images (no
-padding).  Needs numpy, opencv, ai-edge-litert, pyserial (conda env y26deploy), Keil, board.
---reference: the PC reference post-processing (letterbox, anchors, NMS) to compare against;
-by default tools/postprocess_reference.py or tools/eval_tflite.py of the model's repo, or in
-the kit seg/scripts/eval_seg_int8.py or detect/scripts/eval_tflite.py.
+input); --frame 320x320 matches the PC evaluation framing for square images (no padding).
+--reference: the PC reference implementation (letterbox, anchors, NMS) to compare against;
+by default detect/scripts/eval_tflite.py or seg/scripts/eval_seg_int8.py.
+Needs numpy, opencv-python, ai-edge-litert, pyserial, Keil and the board.
 Exit code 0 = the board matched the PC reference kernels on every image.
 """
 
@@ -64,12 +63,12 @@ from deploytool.manifest import load  # noqa: E402
 PAR = re.compile(r"\[parity\] (.*)")
 DUMP = re.compile(r"^\[pdump\] (\d+) (\d+) ([0-9a-f]+)$")
 KV = re.compile(r"(\w+)=([^\s]+)")
-BAUD = 921600                   # verified on the Nu-Link2 VCOM (2000000 is not)
+BAUD = 921600                   # highest rate the Nu-Link2 VCOM handles reliably
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".bmp")
 
 
 def load_module(path: Path):
-    """Import a file without leaving __pycache__ behind (the deploy tools/ are the server's)."""
+    """Import a file without leaving __pycache__ behind."""
     old = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
     try:
@@ -82,8 +81,8 @@ def load_module(path: Path):
 
 
 def find_reference(dep, given):
-    """The PC reference post-processing the board is compared with.  models/<name>/ sits in a
-    repo whose tools/ (model repos) or detect|seg/scripts/ (partner kit) holds it."""
+    """The PC reference implementation the board is compared with, looked up relative to the
+    folder that holds models/ (detect/scripts/eval_tflite.py or seg/scripts/eval_seg_int8.py)."""
     if given:
         p = Path(given).resolve()
         if not p.is_file():
@@ -187,7 +186,7 @@ def board_tensors(b: dict, dep) -> list[np.ndarray | None]:
 
 
 class ParityLink:
-    """The parity server on the board: send a frame, collect its report."""
+    """The parity build on the board: send a frame, collect its report."""
 
     def __init__(self, port: str, log_path: Path):
         self.ser = serial.Serial(port, BAUD, timeout=0.2)
@@ -243,10 +242,10 @@ def flash_parity_server(info: dict, out: Path, thr: dict, ref_kernels: bool = Fa
 # ------------------------------------------------------------------------------- PC side
 def pc_reference(dep, refmod, frame: np.ndarray, tflite: Path, kernels: str):
     """kernels: "ref" = TFLite's reference kernels (what TFLM + Ethos-U reproduce bit for bit);
-    "default" = the interpreter's default (XNNPACK), which is what accuracy_pc was measured with."""
+    "default" = the interpreter's default (XNNPACK), which accuracy_pc uses."""
     from ai_edge_litert.interpreter import Interpreter, OpResolverType
 
-    im, ratio, pad = refmod.letterbox(rgb565_to_bgr(frame), dep.input_w)   # the server's letterbox
+    im, ratio, pad = refmod.letterbox(rgb565_to_bgr(frame), dep.input_w)   # the reference letterbox
     x = cv2.cvtColor(im, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
     xq = np.clip(np.round(x / dep.input_scale + dep.input_zero_point), -128, 127).astype(np.int8)[None]
     kind = OpResolverType.BUILTIN_REF if kernels == "ref" else OpResolverType.AUTO
@@ -360,7 +359,7 @@ def analyse(dep, refmod, cmp, thr, cap, tflite, image: Path, frame, b, out_dir: 
     res["matches_pc_output"] = bool(res["frame_received_intact"] and ref["input_bit_exact"]
                                     and ref["outputs_bit_exact"] and ref["dets_equal"] and ref["mask_equal"])
     if gt is not None:
-        # NOT a deployment error: dataset ground truth, in the same framing as this run
+        # not a deployment error: dataset ground truth, in the same framing as this run
         res["iou_vs_dataset_gt"] = {"board": iou(board_union, gt) if board_union is not None else None,
                                     "pc_default_xnnpack": iou(unions["default"], gt)}
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -375,12 +374,12 @@ def main() -> int:
     ap.add_argument("--project", required=True, help="a camera project written by gen_project.py")
     ap.add_argument("--images", nargs="+", required=True, help="image files and/or directories")
     ap.add_argument("--frame", help="WxH sent to the board (default: the project's camera size)")
-    ap.add_argument("--no-flash", action="store_true", help="the parity server is already running")
+    ap.add_argument("--no-flash", action="store_true", help="the parity build is already running")
     ap.add_argument("--port", help="serial port (default: the Nu-Link VCOM)")
     ap.add_argument("--ref-kernels", action="store_true",
-                    help="parity server with the BSP's TFLM reference BATCH_MATMUL / TRANSPOSE")
-    ap.add_argument("--reference", help="PC reference post-processing .py (default: found next to the model "
-                                        "folder, e.g. ../seg/scripts/eval_seg_int8.py in the kit)")
+                    help="parity build with the BSP's TFLM reference BATCH_MATMUL / TRANSPOSE")
+    ap.add_argument("--reference", help="PC reference implementation .py (default: detect/scripts/eval_tflite.py "
+                                        "or seg/scripts/eval_seg_int8.py)")
     a = ap.parse_args()
 
     project = Path(a.project).resolve()

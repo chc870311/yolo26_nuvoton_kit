@@ -1,8 +1,4 @@
-"""Trainers that hand ultralytics a model it did not build itself.
-
-Copied from detect/src/yolo26_prune/trainer.py; the base class is now SegmentationTrainer
-via Fp32Trainer, and ActSwapTrainer is new.
-"""
+"""Segmentation trainers for pruned checkpoints and swapped activations."""
 
 from __future__ import annotations
 
@@ -15,25 +11,14 @@ __all__ = ["PrunedSegmentationTrainer", "ActSwapTrainer"]
 
 
 class PrunedSegmentationTrainer(Fp32Trainer):
-    """Feeds a pruned checkpoint straight into training, bypassing yaml reconstruction.
+    """Trains a pruned checkpoint as-is, instead of rebuilding it from yaml.
 
-    A pruned model has no matching yaml -- every layer width was changed -- so the normal
-    "build from yaml, then load weights" path would silently rebuild the model at its
-    ORIGINAL widths.  ``BaseTrainer.setup_model()`` early-returns on an ``nn.Module``, but
-    in 8.4.x ``Model.train()`` overwrites ``trainer.model`` with ``get_model(...)`` first::
-
-        self.trainer.model = self.trainer.get_model(weights=weights, cfg=self.model.yaml)
-
-    so ``get_model`` is the one hook both code paths funnel through.
-
-    Drive it directly (``PrunedSegmentationTrainer(overrides=...).train()``) rather than
-    through ``YOLO(...).train(trainer=...)``: the YOLO wrapper loads the checkpoint on
-    construction and again after training, and merges the checkpoint's stored imgsz/data
-    into your overrides by rules that are easy to get wrong.
+    A pruned model's layer widths no longer match its yaml, so ``get_model`` loads the
+    checkpoint module directly.  Use it as ``PrunedSegmentationTrainer(overrides=...).train()``.
     """
 
     def get_model(self, cfg=None, weights=None, verbose=True):
-        model, _ = load_checkpoint(self.model)   # restores args / pt_path / task / stride / inplace
+        model, _ = load_checkpoint(self.model)
         assert_one2many_alive(model, where="PrunedSegmentationTrainer.get_model")
         model.train()
         for p in model.parameters():
@@ -43,20 +28,11 @@ class PrunedSegmentationTrainer(Fp32Trainer):
 
 
 class ActSwapTrainer(Fp32Trainer):
-    """Fp32Trainer that swaps the activation AFTER ultralytics rebuilds the model.
+    """Fp32Trainer that swaps the activation after ultralytics builds the model.
 
-    Swapping on the YOLO object before calling ``.train()`` does nothing.  With, e.g., a
-    single-class dataset (nc=1) and the COCO checkpoint (nc=80), ``Model.train()`` runs::
-
-        self.trainer.model = self.trainer.get_model(weights=self.model, cfg=self.model.yaml)
-
-    and ``SegmentationTrainer.get_model`` builds a fresh ``SegmentationModel`` from the
-    YAML -- which specifies SiLU -- then loads the weights into it.  Every nn.Hardswish
-    installed beforehand is discarded, silently, and training proceeds with SiLU while
-    the log says otherwise.  So the swap has to happen here, on the rebuilt module.
-
-    Set the activation with ``ActSwapTrainer.act = "hardswish"`` (or pass ``act`` in
-    overrides) before constructing the trainer.
+    ultralytics rebuilds the model from yaml at the start of training, so a swap made
+    beforehand would be lost.  Set ``ActSwapTrainer.act = "hardswish"`` (or pass ``act``
+    in overrides) before constructing the trainer.
     """
 
     act: str | None = None

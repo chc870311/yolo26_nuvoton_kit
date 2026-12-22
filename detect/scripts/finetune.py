@@ -1,15 +1,10 @@
 #!/usr/bin/env python
-"""Fine-tune a pruned (or plain) YOLO26 checkpoint.
+"""Fine-tune a pruned (or plain) YOLO26 checkpoint, optionally with distillation.
 
-Drives ``PrunedDetectionTrainer`` directly rather than going through ``YOLO(...).train()``:
-the wrapper loads the checkpoint on construction and again after training, and silently
-merges the checkpoint's stored ``imgsz``/``data`` into your overrides.  With a pruned model
-every extra unpickle is another chance to fail, and a silently-substituted imgsz would
-train at a resolution you did not ask for.
+    python scripts/finetune.py --ckpt pruned.pt --data data.yaml --name ft1
 
-Everything the trainer writes (``best.pt``, ``results.csv``, plots) lands in
-``trainer.save_dir`` exactly as usual.  Checkpoints stay FP32 -- see
-``yolo26_prune.patches.no_half``.
+Uses ``PrunedDetectionTrainer`` directly so the checkpoint's stored imgsz and data do not
+override the command-line values. Outputs go to <project>/<name>/ as with ultralytics.
 """
 
 from __future__ import annotations
@@ -17,10 +12,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-# 🔴 讓這支腳本「自己」定錨到同一個 repo 的 src/,不要依賴環境裡的 editable install。
-# 沒有這一行的話,`import yolo26_prune` 會走 conda 環境的 .pth 檔,載到「另一個 repo」
-# 的套件 —— 而那是靜默的:程式照跑、改動不生效,看起來像「我的修改只有部分效果」。
-# 加了之後,忘記啟用對應環境也不再是無聲失敗。
+# Import yolo26_prune from this repo's src/ rather than from any installed copy.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import argparse
@@ -30,28 +22,22 @@ import yaml
 
 from yolo26_prune import PrunedDetectionTrainer, attach_distill_anneal
 
-# Fine-tuning recipe.  The stock defaults restart a converged checkpoint at lr0=0.01 with a
-# 3-epoch warmup, which is a partial retrain, not a fine-tune -- that alone can land below
-# the starting point.  `scale` is lowered because RandomPerspective.box_candidates uses an
-# ABSOLUTE 2-pixel threshold: at imgsz=320 an object that was 8 px at 640 becomes 4 px, and
-# scale=0.5 can shrink it to 2 px, at which point the label is DELETED and that location is
-# trained as background.  Note close_mosaic does NOT turn scale off.
-# Train at the deployment resolution (320) with mosaic off: mosaic packs four images into
-# one 320 canvas, which shrinks objects further.
+# Fine-tuning defaults: low learning rate, no warmup, and mild augmentation so small
+# objects are not shrunk below the minimum label size at 320.
 RECIPE = {
-    "optimizer": "SGD",       # pin it; 'auto' picks differently at different lr0
-    "lr0": 0.001,             # fine-tune LR (the stock 0.01 amounts to a retrain)
-    "lrf": 0.01,              # final LR = lr0 * lrf; this is the single source of truth
+    "optimizer": "SGD",
+    "lr0": 0.001,
+    "lrf": 0.01,              # final LR = lr0 * lrf
     "warmup_epochs": 0.0,
-    "mosaic": 0.0,            # see the note above RECIPE
-    "scale": 0.2,             # 0.5 lets box_candidates' absolute 2-px gate delete small labels
+    "mosaic": 0.0,
+    "scale": 0.2,
     "mixup": 0.0,
     "copy_paste": 0.0,
     "deterministic": False,
     "seed": 0,
     "val": True,
     "plots": False,
-    "save_json": False,       # scored separately by scripts/evaluate.py at a fixed imgsz
+    "save_json": False,       # use scripts/evaluate.py for COCO scoring
 }
 
 
@@ -70,10 +56,8 @@ def main():
     ap.add_argument("--cfg", default=None, help="yaml of extra overrides")
     ap.add_argument("--set", nargs="*", default=[], metavar="K=V", help="ad-hoc overrides")
     ap.add_argument("--distill", default=None,
-                    help="teacher checkpoint; use the UNPRUNED yolo26n (same architecture, "
-                         "near-identical neck widths so the projector is close to identity, "
-                         "and it is the function the pruned student is trying to recover). "
-                         "Teacher and student must share the activation.")
+                    help="teacher checkpoint for distillation, normally the unpruned model; "
+                         "teacher and student must use the same activation")
     ap.add_argument("--dis", type=float, default=6.0, help="initial distillation weight")
     ap.add_argument("--dis-end", type=float, default=0.0, help="final distillation weight")
     ap.add_argument("--dis-power", type=float, default=1.0,
@@ -81,7 +65,7 @@ def main():
     ap.add_argument("--no-anneal", action="store_true", help="keep the distill weight constant")
     args = ap.parse_args()
 
-    # Absolute, or ultralytics prepends SETTINGS['runs_dir'] and you get runs/detect/runs/train/...
+    # Absolute, otherwise ultralytics prepends its own runs_dir.
     project = str(Path(args.project).resolve())
 
     over = dict(RECIPE)
@@ -109,12 +93,8 @@ def main():
     for k in sorted(over):
         print(f"  {k:16} {over[k]}")
 
-    # In ultralytics 8.4.121 `seed` does not reach the data order: data/build.py seeds its
-    # DataLoader generator with a hard-coded constant plus the module global RANK, and a
-    # fine-tune loads weights instead of initialising them, so different seeds would train
-    # bit-identically.  RANK is used only on that one line in that module (multi-GPU
-    # decisions use build_dataloader's own `rank` argument), so offsetting it by the seed
-    # changes the shuffle order and the worker augmentation streams.  seed=0 is a no-op.
+    # ultralytics seeds the DataLoader from a constant plus RANK, ignoring `seed`; offset
+    # RANK by the seed so different seeds give different data order. seed=0 is a no-op.
     import ultralytics.data.build as _build
     _build.RANK = _build.RANK + int(over.get("seed", 0) or 0)
 

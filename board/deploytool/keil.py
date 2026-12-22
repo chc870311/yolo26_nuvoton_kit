@@ -128,8 +128,8 @@ def check_bsp(bsp: Path) -> list[str]:
     return warnings
 
 
-# What firmware/keil/template.uv* carry (Nuvoton's PC): debugger #19 = Bin\Nu_Link.dll, and the
-# Utilities (flash download) driver left at ULINK2 -- which is what "UV4 -f" then uses.
+# Debugger settings as shipped in firmware/keil/template.uv*: debugger #19 = Bin\Nu_Link.dll and
+# the flash-download driver left at ULINK2 (which "UV4 -f" would then use).
 _TPL_NTSEL = "<nTsel>19</nTsel>"
 _TPL_PMON = r"<pMon>Bin\Nu_Link.dll</pMon>"
 _TPL_DRVSEL = "<DriverSelection>4102</DriverSelection>"
@@ -148,8 +148,8 @@ def keil_tools_ini(keil_dir: str | None = None) -> Path | None:
 def find_nulink(tools_ini: Path | None) -> tuple[int, str] | None:
     """(TDRV number, dll path) of the Nu-Link driver in TOOLS.INI [ARMADS] (the AC6 section).
 
-    The Nuvoton installer registers the same Nu_Link.dll twice (NULink\\ and Bin\\); the
-    NULink\\ entry is the one verified on the board (2026-10-14), so it wins when both exist."""
+    The Nuvoton installer can register Nu_Link.dll twice (NULink\\ and Bin\\); the
+    NULink\\ entry is preferred when both exist."""
     if tools_ini is None:
         return None
     found: list[tuple[int, str]] = []
@@ -236,8 +236,8 @@ def write_keil(project_root: Path, bsp: Path, templates: Path, name: str, arena_
     assert "{{" not in proj
     opt = (templates / "template.uvoptx").read_bytes().decode("utf-8").replace("{{NAME}}", name)
     if nulink:
-        # debug driver and flash-download driver both = Nu-Link.  DriverSelection is
-        # 0x1000 + the TDRV number (4103 with TDRV7 is what the board was flashed with).
+        # debug driver and flash-download driver both = Nu-Link; DriverSelection is
+        # 0x1000 + the TDRV number.
         num, dll = nulink
         for text, tpl in ((proj, _TPL_DRVSEL), (proj, _TPL_FLASH2), (opt, _TPL_NTSEL), (opt, _TPL_PMON)):
             if text.count(tpl) != 1:

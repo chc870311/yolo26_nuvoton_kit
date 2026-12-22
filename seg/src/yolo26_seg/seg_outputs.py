@@ -1,40 +1,24 @@
-"""Identify a segmentation model's output tensors by SIGNATURE POSITION, never by shape.
+"""Identify a segmentation model's output tensors by signature position.
 
-WHY THIS FILE EXISTS.  Two tempting approaches get it wrong in two different ways, and both
-fail silently:
-
-  1. Sorting by the in-graph tensor id.  ``get_output_details()`` entries carry an ``index``
-     field; it is the tensor's id inside the graph, NOT its position in the output signature.
-     Sorting by it produces a manifest whose names, shapes and quantisation parameters are each
-     individually right while the PAIRING of meaning to tensor is wrong.  A board hardcoding
-     that table would dequantise box_P4 with cls_P3's scale and emit wrong boxes with no error.
-
-  2. Grouping by shape.  Pick the tensor whose last dimension is ``nm`` as the coefficients, the
-     one that is ``nc`` as the classes, the rest as boxes.  This works for nc=80 and fails by
-     construction elsewhere: with ``reg_max=1`` a box tensor is (1, HW, 4), so at **nc=4** boxes
-     and classes are indistinguishable, and at **nc=32** classes collide with the mask
-     coefficients.  Both cases arise the moment someone trains on their own dataset.
-
-POSITION IS THE ONLY THING THAT SURVIVES.  The exporter emits a fixed order and that order is
-part of the model's interface:
+The exporter emits outputs in a fixed order:
 
     0,1,2  box_P3..P5   (1, HW, 4*reg_max)   raw ltrb in stride units, no DFL applied
     3,4,5  cls_P3..P5   (1, HW, nc)          raw logits, no sigmoid applied
     6,7,8  coef_P3..P5  (1, HW, nm)          raw mask coefficients
     9      proto        (1, H/4, W/4, nm)    NHWC
 
-``get_output_details()`` returns entries in that signature order.  Do not sort it.  Shapes are
-then used only to CHECK the contract, never to discover it -- and where a check cannot
-discriminate (nc == 4, nc == nm) that is reported rather than silently accepted.
+The 4-output export (--concat-levels) gives box_all / cls_all / coef_all / proto at
+positions 0..3.
 
-The 4-output export (--concat-levels) concatenates within each branch, giving
-box_all / cls_all / coef_all / proto at positions 0..3.
+``get_output_details()`` already returns this order; its ``index`` field is the in-graph
+tensor id, not the position, so it must not be sorted.  Shapes are used only to check the
+mapping, because they cannot tell branches apart when nc == 4*reg_max or nc == nm.
 """
 from __future__ import annotations
 
 
 class OutputContractError(RuntimeError):
-    """The model's outputs do not match the layout this project's exporter produces."""
+    """The model's outputs do not match the layout export_seg_onnx.py produces."""
 
 
 def _meanings(n_outputs: int) -> list[str]:
@@ -55,7 +39,7 @@ def describe_outputs(interpreter, nc: int, nm: int = 32, reg_max: int = 1) -> li
     whether the shape check was able to confirm it.  Raises OutputContractError on a definite
     contradiction -- a wrong model, a reordered export, or an nc the caller got wrong.
     """
-    outs = list(interpreter.get_output_details())      # signature order; DO NOT sort
+    outs = list(interpreter.get_output_details())      # signature order; do not sort
     meanings = _meanings(len(outs))
 
     # What each meaning's last dimension must be.  None where the contract does not pin it.
@@ -68,11 +52,8 @@ def describe_outputs(interpreter, nc: int, nm: int = 32, reg_max: int = 1) -> li
             return nm
         return None                                     # proto is identified by rank
 
-    # A check is only evidence when the value it expects is unique among the three BRANCH
-    # FAMILIES.  Counting per-level entries instead would see box appearing three times (P3/P4/P5)
-    # and call every output ambiguous -- the three levels are not a collision, they are the
-    # pyramid.  Collisions are between families: box vs cls at nc == 4*reg_max, cls vs coef at
-    # nc == nm.
+    # A shape check only confirms a branch when its expected size is unique among the
+    # box / cls / coef branches.
     family_tail = {"box": 4 * reg_max, "cls": nc, "coef": nm}
     ambiguous = {v for v in family_tail.values()
                  if list(family_tail.values()).count(v) > 1}
@@ -87,8 +68,7 @@ def describe_outputs(interpreter, nc: int, nm: int = 32, reg_max: int = 1) -> li
                     f"position {pos} must be proto (rank 4), got shape {shape}")
             checked = True
         elif want in ambiguous:
-            # e.g. nc == 4 with reg_max == 1, or nc == nm: the shape cannot tell these apart, so
-            # position is doing all the work.  Say so rather than imply the check passed.
+            # The shape cannot tell these branches apart, so mark it unchecked.
             if shape[-1] != want:
                 raise OutputContractError(
                     f"position {pos} ({meaning}) should end in {want}, got {shape}")

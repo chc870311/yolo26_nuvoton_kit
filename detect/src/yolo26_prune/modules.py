@@ -1,17 +1,8 @@
-"""Split-free replacements for YOLO26 blocks that chunk a conv output in half.
+"""Split-free replacements for YOLO26 blocks (C3k2, C2PSA, Attention).
 
-Why this exists
----------------
-``C2f.forward`` (inherited by ``C3k2``) does ``self.cv1(x).chunk(2, 1)`` and
-``C2PSA.forward`` does ``self.cv1(x).split((self.c, self.c), dim=1)``.  Both take a
-single conv output and cut it in two.  Torch-Pruning's DepGraph cannot prune the two
-halves independently -- it is forced to remove the same channel index from both.
-
-The fix is to replace that one conv with two independent 1x1 convs (``cv0`` for the
-bypass half, ``cv1`` for the half that feeds ``self.m``) and copy the weights across.
-The transform is exactly weight-preserving: the outputs are bitwise identical.
-
-Verified against ultralytics 8.4.121.
+The original blocks split one conv output into parts, which prevents pruning the parts
+independently and does not convert to TFLite Micro. Each replacement uses separate convs
+with the weights copied over, so outputs are unchanged.
 """
 
 from __future__ import annotations
@@ -23,8 +14,7 @@ from ultralytics.nn.modules.block import C3k, PSABlock
 
 __all__ = ["C3k2_v2", "C2PSA_v2", "Attention_v2", "replace_with_v2", "replace_attention_v2", "count_v2"]
 
-# Attributes attached by ultralytics' parse_model() that the model's forward-by-index
-# loop depends on.  These must survive the swap.
+# Attributes set by ultralytics' parse_model() that the model's forward loop needs.
 _PARSE_ATTRS = ("i", "f", "type", "np")
 
 
@@ -36,12 +26,8 @@ def _carry_parse_attrs(src: nn.Module, dst: nn.Module) -> None:
 
 
 def _split_cv1_into(src_cv1: Conv, dst_cv0: Conv, dst_cv1: Conv) -> None:
-    """Copy the first half of ``src_cv1``'s output channels into ``dst_cv0`` and the
-    second half into ``dst_cv1`` -- conv weights plus every BatchNorm buffer.
-
-    ``chunk(2, 1)`` / ``split((c, c), 1)`` yield [first c channels, second c channels],
-    and the *second* half is what feeds ``self.m``.  So cv0 <- first half (bypass),
-    cv1 <- second half (feeds m).  This ordering matters.
+    """Copy the first half of ``src_cv1``'s output channels (bypass) into ``dst_cv0`` and
+    the second half (feeds ``self.m``) into ``dst_cv1``, including BatchNorm buffers.
     """
     half = src_cv1.conv.weight.shape[0] // 2
     assert half * 2 == src_cv1.conv.weight.shape[0], "cv1 output channels must be even"
@@ -60,7 +46,7 @@ def _split_cv1_into(src_cv1: Conv, dst_cv0: Conv, dst_cv1: Conv) -> None:
         dst_cv0.bn.num_batches_tracked.copy_(src_cv1.bn.num_batches_tracked)
         dst_cv1.bn.num_batches_tracked.copy_(src_cv1.bn.num_batches_tracked)
 
-    # BN hyperparameters are not parameters -- copy them too or the halves drift.
+    # BN hyperparameters are not buffers, so copy them separately.
     for dst in (dst_cv0, dst_cv1):
         dst.bn.eps = src_cv1.bn.eps
         dst.bn.momentum = src_cv1.bn.momentum
@@ -69,9 +55,8 @@ def _split_cv1_into(src_cv1: Conv, dst_cv0: Conv, dst_cv1: Conv) -> None:
 class C3k2_v2(nn.Module):
     """``C3k2`` without the ``chunk(2, 1)``.
 
-    Deliberately does NOT subclass ``C2f``: ultralytics' exporter contains
-    ``elif isinstance(m, C2f): m.forward = m.forward_split``, which would rebind our
-    forward to a method this class does not have.
+    Does not subclass ``C2f``, because the ultralytics exporter replaces the forward of
+    any C2f instance.
     """
 
     def __init__(self, c1, c2, n=1, c3k=False, e=0.5, attn=False, g=1, shortcut=True):
@@ -189,29 +174,12 @@ def count_v2(module: nn.Module) -> dict[str, int]:
     }
 
 
-# ======================================================================================
-# Attention without the qkv split -- required to get a TFLite graph at all
-# ======================================================================================
+# Attention without the qkv split, so the model converts to TFLite.
 class Attention_v2(nn.Module):
-    """``Attention`` with ``qkv`` expanded into three independent convs.
+    """``Attention`` with ``qkv`` expanded into three independent convs (q, k, v).
 
-    Stock ``Attention.forward`` does::
-
-        qkv = self.qkv(x)                                   # (B, h, H, W)
-        q, k, v = qkv.view(B, num_heads, key_dim*2 + head_dim, N).split(
-            [key_dim, key_dim, head_dim], dim=2)
-
-    TFLite cannot lower that split natively -- the converter emits ``FlexSplitV``
-    (its size_splits arrive as int64 while TFLite's SPLIT_V wants int32), and a Flex op
-    cannot run under TFLite-Micro at all, let alone on Ethos-U.  So the whole INT8 export
-    dies on it.
-
-    Splitting the conv instead of the tensor is the same trick used for C3k2/C2PSA, and is
-    likewise exactly weight-preserving.
-
-    Channel ordering matters: qkv is laid out head-major as
-    ``[h0: kd q, kd k, hd v][h1: ...]``, and ``self.pe`` is a depthwise conv over v in that
-    same order, so the gather below must keep it.
+    The original qkv split converts to a Flex op that TFLite Micro cannot run. qkv
+    channels are laid out per head as ``[q, k, v]``; the weight copy keeps that order.
     """
 
     def __init__(self, dim: int, num_heads: int, key_dim: int, head_dim: int, scale: float):

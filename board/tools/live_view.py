@@ -11,10 +11,10 @@ Nothing is recomputed here: the boxes and the mask are the board's.
 
 The window shows the frame with the mask / boxes (toggle them), the board's per-frame
 inference and end-to-end time, the [perf] / [cam] reports and the rest of the UART log.
-'s' saves the picture with the board's results drawn on it (boxes, class + score, mask), like
-the example images; 'g' saves the whole window (picture + timing panel + log); 'q' quits.
+'s' saves the picture with the board's results drawn on it (boxes, class + score, mask);
+'g' saves the whole window (picture + timing panel + log); 'q' quits.
 
-Needs numpy + pyserial (conda env y26deploy); Tkinter comes with Python.
+Needs numpy, pyserial and opencv-python; Tkinter comes with Python.
 """
 
 from __future__ import annotations
@@ -277,8 +277,8 @@ class App:
         self.stats.config(text="\n".join(lines))
 
     def save(self, width: int = 960):
-        """The current frame with the board's results drawn on it, `width` px wide: boxes,
-        'class score' labels and (segment) the mask -- what the example images show."""
+        """Save the current frame with the board's results drawn on it, `width` px wide: boxes,
+        'class score' labels and (segment) the mask."""
         if self.frame is None:
             return
         import cv2
@@ -359,7 +359,7 @@ def main() -> int:
     ap.add_argument("--flash", action="store_true", help="flash the project (UV4 -f) before viewing")
     ap.add_argument("--scale", type=float, default=2, help="display scale relative to 320x240 (default 2)")
     ap.add_argument("--dock", choices=["left", "right"],
-                    help="put the window on that half of the screen (other half for the test images)")
+                    help="put the window on that half of the screen")
     ap.add_argument("--log-lines", type=int, default=12, help="height of the UART log pane")
     ap.add_argument("--selftest", type=int, default=0, metavar="N",
                     help="save the view after N frames and exit (checks the whole path)")

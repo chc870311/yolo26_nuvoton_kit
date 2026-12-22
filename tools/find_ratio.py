@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "board"))
 from gen_project import (CODE_ESTIMATE_KIB, FLASH_KIB, SRAM01_KIB,  # noqa: E402
                          SRAM01_RESERVED_KIB)
 
-# TFLM needs this much arena on top of Vela's SRAM figure (board/README.md, "記憶體上限").
+# TFLM needs this much arena on top of Vela's SRAM figure (see board/README.md).
 TFLM_OVERHEAD_KIB = 14
 
 TASKS = {
