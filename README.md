@@ -33,7 +33,9 @@ export YOLO26_VELA_BIN=$(conda info --base)/envs/yolo26_vela/bin
 conda activate yolo26_prune
 ```
 
-以下指令都在 `yolo26_prune` 環境執行。
+環境不在 `$(conda info --base)/envs/` 底下時，把兩個路徑改成實際位置。以下指令都在 `yolo26_prune` 環境執行。
+
+訓練與微調需要 NVIDIA GPU；剪枝、找剪枝比例、匯出、評估可以只用 CPU。
 
 ## 流程
 

@@ -21,7 +21,7 @@ python -m pip install pyserial numpy opencv-python ai-edge-litert
 
 ## 1. 模型資料夾
 
-`models\` 裡的三個模型可直接使用。自己的模型用 `tools/make_manifest.py` 產生（見 `detect/README.md`、`seg/README.md`），內容：
+`models\` 裡的三個模型可直接使用。自己的模型用 `tools/make_manifest.py` 產生（見 `detect/README.md`、`seg/README.md`），再把整個 `models\<名>\` 資料夾複製到 Windows 上這個 repo 的 `models\` 底下。內容：
 
 ```
 models\<名>\
@@ -36,6 +36,8 @@ models\<名>\
 ```bat
 python gen_project.py --model-dir ..\models\detect_320 --bsp C:\Nuvoton\M55M1BSP-3.01.004 --out builds\detect_320
 ```
+
+其他模型把 `detect_320` 換成資料夾名稱（`seg_coco_320`、`seg_hair_320` 或你自己的）。
 
 會檢查 md5、輸出表、Flash 與 SRAM 預算，任何一項不符就停止。專案綁定產生它的電腦（BSP 相對路徑、Nu-Link 編號），換電腦請重新產生。
 

@@ -2,6 +2,8 @@
 
 在 `seg/` 底下執行，環境 `yolo26_prune`（安裝見根目錄 README）。
 
+官方權重 `yolo26n-seg.pt` 不存在時會自動下載。訓練與微調預設用第 0 張 GPU（`--device` 可改）。
+
 ## 路線 A：COCO，從官方權重開始
 
 先把 `configs/coco.yaml` 的 `path:` 改成你的 COCO 目錄（labels 要是多邊形格式）。
